@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { ApiError } from './errors';
+import { MockApi } from './mock';
+
+async function readySession(api: MockApi) {
+  const created = await api.createConversation('uaz-452-01');
+  return api.runDiagnostic(created.conversation_id, 'uaz452-ready', created.revision);
+}
+
+describe('MockApi', () => {
+  it('сохраняет revision через диагностику, draft, чат и submit', async () => {
+    const api = new MockApi({ delay: 0 });
+    const ready = await readySession(api);
+    expect(ready).toMatchObject({ state: 'EVIDENCE_READY', revision: 1, session_id: 'uaz452-ready' });
+    expect(ready.diagnostic).toMatchObject({ anomaly_type: 'F06', signal_quality: 'good' });
+
+    const drafted = await api.createDraft(ready.conversation_id, ready.revision);
+    expect(drafted.draft.revision).toBe(drafted.session.revision);
+    expect(drafted.session.revision).toBe(2);
+
+    const message = await api.sendMessage(ready.conversation_id, 'Что проверить?', 2);
+    expect(message.session.revision).toBe(2);
+    expect(message.sources).not.toEqual(message.session.sources);
+    expect(message.sources).not.toEqual(drafted.draft.references);
+
+    const submitted = await api.submitDraft(
+      ready.conversation_id,
+      drafted.draft.draft_id,
+      message.session.revision,
+      true,
+    );
+    expect(submitted.ticket_number).toBe('TOIR-2026-0042');
+    expect(submitted.session).toMatchObject({ state: 'SUBMITTED', ticket_number: submitted.ticket_number });
+
+    const submit = api.calls.find((call) => call.path.endsWith('/submit'));
+    expect(submit?.body).toEqual({ revision: 2, confirmed: true });
+    expect(api.calls.every((call) => call.path.startsWith('/'))).toBe(true);
+  });
+
+  it.each([
+    ['uaz452-normal', 'NORMAL'],
+    ['uaz452-retry', 'RETRY_REQUIRED'],
+    ['uaz452-unconfirmed', 'ANOMALY_UNCONFIRMED'],
+    ['uaz452-missing', 'EVIDENCE_MISSING'],
+  ] as const)('запрещает draft для %s', async (checkId, state) => {
+    const api = new MockApi({ delay: 0 });
+    const created = await api.createConversation('uaz-452-01');
+    const result = await api.runDiagnostic(created.conversation_id, checkId, 0);
+    expect(result.state).toBe(state);
+    expect(result.can_create_draft).toBe(false);
+    await expect(api.createDraft(created.conversation_id, result.revision)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    });
+  });
+
+  it('сохраняет прежний snapshot при технической ошибке диагностики', async () => {
+    const api = new MockApi({ delay: 0, fault: 'diagnostic-error' });
+    const created = await api.createConversation('uaz-452-01');
+    await expect(api.runDiagnostic(created.conversation_id, 'uaz452-ready', 0)).rejects.toMatchObject({
+      code: 'ML_UNAVAILABLE',
+    });
+    const current = await api.getConversation(created.conversation_id);
+    expect(current).toMatchObject({ state: 'NO_CHECK', revision: 0, diagnostic: null });
+    await expect(api.runDiagnostic(created.conversation_id, 'uaz452-ready', 0)).resolves.toMatchObject({
+      state: 'EVIDENCE_READY',
+    });
+  });
+
+  it('не превращает STALE_SESSION в новый submit', async () => {
+    const api = new MockApi({ delay: 0 });
+    const ready = await readySession(api);
+    const drafted = await api.createDraft(ready.conversation_id, ready.revision);
+    api.setFault('stale-submit');
+    await expect(api.submitDraft(ready.conversation_id, drafted.draft.draft_id, 2, true)).rejects.toEqual(
+      expect.objectContaining<Partial<ApiError>>({ code: 'STALE_SESSION' }),
+    );
+    const fresh = await api.getConversation(ready.conversation_id);
+    expect(fresh.revision).toBe(3);
+    expect(fresh.ticket_number).toBeNull();
+    expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(1);
+  });
+});

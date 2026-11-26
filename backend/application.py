@@ -1,0 +1,503 @@
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from pydantic import ValidationError
+
+from agent.models import AgentResult, DiagnosticInput, RetrievalResponse, SourceRef
+from agent.orchestrator import (
+    DeclarativeToolOrchestrator,
+    EvidenceContext,
+    Intent,
+    Tool,
+    ToolContext,
+    ToolSelectionError,
+)
+from agent.service import AgentService
+from backend.adapters import (
+    MLAdapter,
+    RetrievalService,
+    TicketGateway,
+    VehicleRepository,
+)
+from backend.errors import AppError, invalid_state, stale_session
+from backend.evidence import EvidenceValidator
+from backend.models import (
+    Diagnostic,
+    DraftResponse,
+    MessageResponse,
+    SessionSnapshot,
+    SubmitResponse,
+    Vehicle,
+)
+from backend.policy import DiagnosticPolicy
+from backend.state import Operation, SessionRecord, StoredDraft, VerifiedEvidence
+from backend.tickets import TicketService
+
+
+@dataclass(frozen=True)
+class DiagnosticOutcome:
+    diagnostic: Diagnostic
+    state: str
+    explanation: str
+    sources: tuple[SourceRef, ...]
+    reasons: tuple[str, ...]
+    retrieval: RetrievalResponse | None = None
+    verified_evidence: VerifiedEvidence | None = None
+
+
+class ApplicationService:
+    def __init__(
+        self,
+        *,
+        vehicles: VehicleRepository,
+        ml: MLAdapter,
+        retrieval: RetrievalService,
+        agent: AgentService,
+        tickets: TicketGateway,
+        policy: DiagnosticPolicy | None = None,
+        validator: EvidenceValidator | None = None,
+        orchestrator: DeclarativeToolOrchestrator | None = None,
+        ticket_service: TicketService | None = None,
+    ) -> None:
+        self._vehicles = vehicles
+        self._ml = ml
+        self._retrieval = retrieval
+        self._agent = agent
+        self._tickets = tickets
+        self._policy = policy or DiagnosticPolicy()
+        self._validator = validator or EvidenceValidator()
+        self._orchestrator = orchestrator or DeclarativeToolOrchestrator()
+        self._ticket_service = ticket_service or TicketService()
+        self._sessions: dict[str, SessionRecord] = {}
+
+    def list_vehicles(self) -> tuple[Vehicle, ...]:
+        return self._vehicles.list_vehicles()
+
+    def create_conversation(self, vehicle_id: str) -> SessionSnapshot:
+        vehicle = self._vehicles.get_vehicle(vehicle_id)
+        record = SessionRecord(conversation_id=str(uuid4()), vehicle=vehicle)
+        self._sessions[record.conversation_id] = record
+        return record.snapshot()
+
+    def get_snapshot(self, conversation_id: str) -> SessionSnapshot:
+        return self._session(conversation_id).snapshot()
+
+    async def diagnose(
+        self, conversation_id: str, session_id: str, expected_revision: int
+    ) -> SessionSnapshot:
+        session = self._session(conversation_id)
+        self._ensure_check(session.vehicle, session_id)
+        async with session.lock:
+            self._raise_if_busy(session, "diagnostics")
+            if session.diagnostic_session_id == session_id and session.diagnostic is not None:
+                return session.snapshot()
+            self._check_revision(session, expected_revision)
+            operation = Operation.new("diagnostics", expected_revision, session_id)
+            session.active_operation = operation
+
+        try:
+            self._select(
+                ToolContext(
+                    Intent.DIAGNOSE,
+                    session.state,
+                    EvidenceContext(
+                        has_evidence=session.verified_evidence is not None,
+                        has_draft=session.active_draft is not None,
+                    ),
+                ),
+                Tool.DIAGNOSE,
+            )
+            outcome = await self._load_diagnostic(session.vehicle, session_id)
+            return await self._commit_diagnostic(session, operation, outcome)
+        finally:
+            await self._release(session, operation)
+
+    async def create_draft(
+        self, conversation_id: str, expected_revision: int
+    ) -> DraftResponse:
+        session = self._session(conversation_id)
+        async with session.lock:
+            self._raise_if_busy(session, "draft")
+            self._check_revision(session, expected_revision)
+            operation = Operation.new("draft", expected_revision)
+            session.active_operation = operation
+            try:
+                evidence = session.verified_evidence
+                self._select(
+                    ToolContext(
+                        Intent.PREPARE_TICKET,
+                        session.state,
+                        EvidenceContext(
+                            has_evidence=evidence is not None,
+                            evidence_current=self._evidence_is_current(evidence),
+                        ),
+                    ),
+                    Tool.PREPARE_TICKET,
+                )
+                if evidence is None or session.diagnostic is None:
+                    raise invalid_state("Проверенные доказательства отсутствуют.")
+                references = self._validator.validate_diagnostic(
+                    evidence.result, evidence.retrieval, session.vehicle.engine_model
+                )
+                urgency, urgency_reason = self._policy.urgency(session.diagnostic)
+                revision = session.revision + 1
+                draft = self._ticket_service.create_draft(
+                    conversation_id=conversation_id,
+                    revision=revision,
+                    vehicle=session.vehicle,
+                    diagnostic=session.diagnostic,
+                    evidence=evidence,
+                    references=references,
+                    urgency=urgency,
+                    urgency_reason=urgency_reason,
+                    created_at=datetime.now(timezone.utc),
+                )
+                session.active_draft = draft
+                session.revision = revision
+                session.state = "DRAFT_READY"
+                return DraftResponse(draft=draft.view, session=session.snapshot())
+            finally:
+                if session.active_operation == operation:
+                    session.active_operation = None
+
+    async def send_message(
+        self, conversation_id: str, text: str, expected_revision: int
+    ) -> MessageResponse:
+        session = self._session(conversation_id)
+        async with session.lock:
+            self._check_revision(session, expected_revision)
+            self._select(
+                ToolContext(
+                    Intent.ASK,
+                    session.state,
+                    EvidenceContext(
+                        has_evidence=session.verified_evidence is not None,
+                        has_draft=session.active_draft is not None,
+                    ),
+                ),
+                Tool.ANSWER_QUESTION,
+            )
+            revision = session.revision
+            vehicle = session.vehicle
+            diagnostic_session_id = session.diagnostic_session_id
+
+        retrieval = await self._retrieval.search(
+            query=text,
+            engine_model=vehicle.engine_model,
+            vehicle_id=vehicle.vehicle_id,
+            session_id=diagnostic_session_id,
+        )
+        retrieval = self._validate_retrieval_response(retrieval)
+        self._validator.validate_retrieval(retrieval, vehicle.engine_model)
+        result = await self._agent.answer(text, retrieval)
+        result = self._validate_agent_result(result)
+        self._validator.validate_chat(result, retrieval, vehicle.engine_model)
+
+        async with session.lock:
+            if session.revision != revision:
+                raise stale_session()
+            message_id = str(uuid4())
+            session.messages.append({"role": "user", "text": text})
+            session.messages.append({"role": "assistant", "text": result.answer})
+            return MessageResponse(
+                message_id=message_id,
+                answer=result.answer,
+                sources=result.sources,
+                session=session.snapshot(),
+            )
+
+    async def submit(
+        self, conversation_id: str, draft_id: str, revision: int, confirmed: bool
+    ) -> SubmitResponse:
+        session = self._session(conversation_id)
+        async with session.lock:
+            if session.state == "SUBMITTED" or session.ticket_number is not None:
+                raise AppError(
+                    409, "TICKET_ALREADY_SUBMITTED", "Этот проект уже отправлен."
+                )
+            self._raise_if_busy(session, "submit")
+            self._check_revision(session, revision)
+            draft = session.active_draft
+            if draft is None or draft.view.draft_id != draft_id:
+                raise AppError(404, "DRAFT_NOT_FOUND", "Проект заявки не найден.")
+            if not confirmed:
+                raise AppError(
+                    400,
+                    "CONFIRMATION_REQUIRED",
+                    "Для отправки нужно явно подтвердить актуальный проект.",
+                )
+            if not self._evidence_is_current(draft.evidence):
+                raise AppError(
+                    422,
+                    "EVIDENCE_INVALID",
+                    "Сборка индекса изменилась; проект нужно подготовить заново.",
+                )
+            self._select(
+                ToolContext(
+                    Intent.SUBMIT_TICKET,
+                    session.state,
+                    EvidenceContext(
+                        has_evidence=True,
+                        has_draft=True,
+                        evidence_current=True,
+                        confirmed=confirmed,
+                    ),
+                ),
+                Tool.SUBMIT_TICKET,
+            )
+            self._revalidate_draft(session, draft)
+            operation = Operation.new("submit", revision)
+            session.active_operation = operation
+
+        try:
+            result = await self._tickets.submit(self._ticket_service.external_payload(draft))
+            async with session.lock:
+                if session.active_operation != operation or session.revision != revision:
+                    raise stale_session()
+                if session.active_draft is not draft:
+                    raise stale_session()
+                submitted_at = datetime.now(timezone.utc)
+                session.ticket_number = result.ticket_id
+                session.submitted_at = submitted_at
+                session.state = "SUBMITTED"
+                return SubmitResponse(
+                    ticket_number=result.ticket_id,
+                    submitted_at=submitted_at,
+                    session=session.snapshot(),
+                )
+        except AppError as exc:
+            if exc.code in {"TOIR_TIMEOUT", "TOIR_UNAVAILABLE", "TOIR_BAD_RESPONSE"}:
+                async with session.lock:
+                    if session.active_operation == operation and session.active_draft is draft:
+                        draft.submit_outcome_unknown = True
+            raise
+        finally:
+            await self._release(session, operation)
+
+    async def _load_diagnostic(
+        self, vehicle: Vehicle, session_id: str
+    ) -> DiagnosticOutcome:
+        diagnostic = await self._ml.diagnose(vehicle.vehicle_id, session_id)
+        try:
+            diagnostic = Diagnostic.model_validate(diagnostic)
+        except (ValidationError, TypeError, ValueError) as exc:
+            raise AppError(
+                502, "ML_BAD_RESPONSE", "Сервис диагностики вернул невалидные данные."
+            ) from exc
+        if diagnostic.vehicle_id != vehicle.vehicle_id or diagnostic.session_id != session_id:
+            raise AppError(
+                502, "ML_BAD_RESPONSE", "Диагностика относится к другой машине или проверке."
+            )
+        if diagnostic.status == "anomaly" and (
+            diagnostic.anomaly_type is None or not diagnostic.anomaly_title
+        ):
+            raise AppError(
+                502, "ML_BAD_RESPONSE", "Для отклонения не указаны его код и название."
+            )
+        decision = self._policy.evaluate(diagnostic)
+        if not decision.requires_evidence:
+            return DiagnosticOutcome(
+                diagnostic,
+                decision.state,
+                decision.explanation,
+                (),
+                decision.reasons,
+            )
+
+        retrieval = await self._retrieve_diagnostic(vehicle, diagnostic)
+        if not retrieval.hits:
+            return DiagnosticOutcome(
+                diagnostic,
+                "EVIDENCE_MISSING",
+                "Применимая инструкция не найдена в доступном индексе. Рекомендована дефектовка.",
+                (),
+                decision.reasons + ("fixed_search_attempts_exhausted", "ticket_forbidden"),
+                retrieval,
+            )
+
+        result = await self._agent.diagnose(
+            DiagnosticInput(
+                anomaly_type=diagnostic.anomaly_type,
+                anomaly_title=diagnostic.anomaly_title,
+                description=diagnostic.description,
+            ),
+            retrieval,
+        )
+        result = self._validate_agent_result(result)
+        self._validator.validate_diagnostic(result, retrieval, vehicle.engine_model)
+        if result.outcome != "answer" or result.verdict != "applicable":
+            return DiagnosticOutcome(
+                diagnostic,
+                "EVIDENCE_MISSING",
+                result.answer or "Применимая инструкция не подтверждена.",
+                result.sources,
+                decision.reasons + (f"verdict_{result.verdict}", "ticket_forbidden"),
+                retrieval,
+            )
+        verified = VerifiedEvidence(
+            diagnostic=diagnostic,
+            result=result,
+            retrieval=retrieval,
+            engine_model=vehicle.engine_model,
+        )
+        return DiagnosticOutcome(
+            diagnostic,
+            "EVIDENCE_READY",
+            result.answer,
+            result.sources,
+            decision.reasons + ("applicable_procedure_validated",),
+            retrieval,
+            verified,
+        )
+
+    async def _retrieve_diagnostic(
+        self, vehicle: Vehicle, diagnostic: Diagnostic
+    ) -> RetrievalResponse:
+        queries = (
+            diagnostic.anomaly_title,
+            f"{diagnostic.anomaly_title} {diagnostic.description}",
+            f"{diagnostic.anomaly_type} {diagnostic.anomaly_title} {diagnostic.description}",
+        )
+        last_response: RetrievalResponse | None = None
+        for query in queries:
+            response = await self._retrieval.search(
+                query=query,
+                engine_model=vehicle.engine_model,
+                vehicle_id=vehicle.vehicle_id,
+                session_id=diagnostic.session_id,
+            )
+            response = self._validate_retrieval_response(response)
+            self._validator.validate_retrieval(response, vehicle.engine_model)
+            last_response = response
+            if response.hits:
+                return response
+        if last_response is None:
+            raise AppError(503, "RAG_UNAVAILABLE", "Поиск не выполнен.", retryable=True)
+        return last_response
+
+    async def _commit_diagnostic(
+        self,
+        session: SessionRecord,
+        operation: Operation,
+        outcome: DiagnosticOutcome,
+    ) -> SessionSnapshot:
+        async with session.lock:
+            if (
+                session.active_operation != operation
+                or session.revision != operation.expected_revision
+            ):
+                raise stale_session()
+            session.diagnostic_session_id = outcome.diagnostic.session_id
+            session.diagnostic = outcome.diagnostic
+            session.state = outcome.state
+            session.explanation = outcome.explanation
+            session.sources = outcome.sources
+            session.decision_reasons = outcome.reasons
+            session.verified_evidence = outcome.verified_evidence
+            session.active_draft = None
+            session.index_build_id = (
+                outcome.retrieval.index_build_id if outcome.retrieval else None
+            )
+            session.ticket_number = None
+            session.submitted_at = None
+            session.revision += 1
+            return session.snapshot()
+
+    def _revalidate_draft(self, session: SessionRecord, draft: StoredDraft) -> None:
+        diagnostic = session.diagnostic
+        evidence = draft.evidence
+        if (
+            diagnostic is None
+            or diagnostic.session_id != draft.view.session_id
+            or diagnostic != evidence.diagnostic
+            or session.verified_evidence is not evidence
+            or session.index_build_id != draft.index_build_id
+            or not self._policy.evaluate(diagnostic).requires_evidence
+        ):
+            raise AppError(
+                422,
+                "EVIDENCE_INVALID",
+                "Диагностика или доказательства проекта больше не актуальны.",
+            )
+        references = self._validator.validate_diagnostic(
+            evidence.result,
+            evidence.retrieval,
+            session.vehicle.engine_model,
+            saved_draft=True,
+        )
+        if references != draft.view.references:
+            raise AppError(
+                422, "EVIDENCE_INVALID", "Содержание или источники проекта изменились."
+            )
+
+    @staticmethod
+    def _validate_agent_result(result: AgentResult) -> AgentResult:
+        try:
+            return AgentResult.model_validate(result)
+        except (ValidationError, TypeError, ValueError) as exc:
+            raise AppError(
+                502, "LLM_BAD_RESPONSE", "Агент вернул невалидную структуру ответа."
+            ) from exc
+
+    @staticmethod
+    def _validate_retrieval_response(response: RetrievalResponse) -> RetrievalResponse:
+        try:
+            return RetrievalResponse.model_validate(response)
+        except (ValidationError, TypeError, ValueError) as exc:
+            raise AppError(
+                503,
+                "RAG_UNAVAILABLE",
+                "Поиск вернул невалидную структуру ответа.",
+                retryable=True,
+            ) from exc
+
+    def _evidence_is_current(self, evidence: VerifiedEvidence | None) -> bool:
+        return evidence is not None and evidence.index_build_id == self._retrieval.index_build_id
+
+    def _ensure_check(self, vehicle: Vehicle, session_id: str) -> None:
+        if all(check.session_id != session_id for check in vehicle.checks):
+            raise AppError(404, "CHECK_NOT_FOUND", "Проверка не найдена у этой машины.")
+
+    def _session(self, conversation_id: str) -> SessionRecord:
+        try:
+            return self._sessions[conversation_id]
+        except KeyError as exc:
+            raise AppError(404, "SESSION_NOT_FOUND", "Сессия не найдена.") from exc
+
+    def _select(self, context: ToolContext, expected: Tool) -> None:
+        try:
+            selected = self._orchestrator.select(context)
+        except ToolSelectionError as exc:
+            raise invalid_state() from exc
+        if selected != expected:
+            raise invalid_state("Оркестратор выбрал недопустимый инструмент.")
+
+    @staticmethod
+    def _check_revision(session: SessionRecord, expected_revision: int) -> None:
+        if session.revision != expected_revision:
+            raise stale_session()
+
+    @staticmethod
+    def _raise_if_busy(session: SessionRecord, requested_kind: str) -> None:
+        operation = session.active_operation
+        if operation is None:
+            return
+        if requested_kind == "submit" and operation.kind == "submit":
+            raise AppError(
+                409,
+                "SUBMIT_IN_PROGRESS",
+                "Отправка уже выполняется; повторный вызов ТОиР запрещён.",
+            )
+        raise AppError(
+            409,
+            "OPERATION_IN_PROGRESS",
+            "Другая изменяющая операция уже выполняется.",
+            retryable=True,
+        )
+
+    @staticmethod
+    async def _release(session: SessionRecord, operation: Operation) -> None:
+        async with session.lock:
+            if session.active_operation == operation:
+                session.active_operation = None

@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "parallel_agents": "/home/eleazar/kimi_parallel_os/.venv/bin/parallel-agents",
+  "max_parallel": 2,
+  "protected_files": {
+    "01_задача.md": "b1bd5701fd30cab47120e51b3c47cf6f4356b4f1ebe9ed0f0a4f21ef926c2ce9",
+    "02_данные_и_api.md": "fff3565449d2d41c3c5d822a97b0ac38c9bd52395e76171b6409b62f7e740225",
+    "03_руководства.md": "b107ddfe8a6e7372783dad6d95cdbc4985e2064334105c0188fa639cc9ea8d67",
+    "04_логика_агента.md": "b2b455f5e22ed0b21add9598d0116ca7d4ce64b1bd0f2d1a7ea7931d94182954",
+    "05_требования_и_сдача.md": "67d7171851caf1f2222773f07bd0190ee4d7da14e64ea70b87669715829cb127"
+  },
+  "phases": {
+    "g0": {
+      "tasks": [],
+      "required_paths": ["data/vehicles.json", "stubs", "docs/contracts/ml_stub.md", "docs/contracts/ticket.md"],
+      "pdf_count": 6,
+      "no_markers_files": ["docs/contracts/ml_stub.md", "docs/contracts/ticket.md"],
+      "manual_checks": [
+        {"id": "G0-OPENAPI", "description": "Реальные OpenAPI и ответы заглушек сверены с ml_stub.md и ticket.md"},
+        {"id": "G0-DOCUMENTS", "description": "Обозначения шести документов, диапазоны и пороги подтверждены экспертом"}
+      ]
+    },
+    "g1": {
+      "tasks": [
+        {
+          "id": "backend-agent",
+          "prompt": "Прочитай roles/backend.md, roles/ai_engineer.md, docs/architecture.md, docs/policies.md и docs/contracts/api.md. G1: реализуй сквозной skeleton на моках, состояния/revision, блокировки операций и draft без повторного LLM. Пиши только в backend/ и agent/. Добавь модульные тесты внутри этих зон. Не меняй docs/contracts, requirements.txt, data, stubs, корневой README и другие зоны. Не коммить и не пушить. Верни изменённые файлы, проверки и нерешённые проблемы.",
+          "allowed_paths": ["backend", "agent"]
+        },
+        {
+          "id": "rag",
+          "prompt": "Прочитай roles/data_rag_engineer.md, docs/contracts/rag_index.md и docs/architecture.md. G1: подготовь RAG-модуль и моки hits/SourceRef для сквозного skeleton, включая чужой источник и quote другого чанка для негативных тестов. Не строй реальный индекс до готовности входных PDF. Пиши только в rag/. Не меняй contracts, data, stubs и другие зоны. Не коммить и не пушить. Верни файлы и проверки.",
+          "allowed_paths": ["rag"]
+        },
+        {
+          "id": "frontend",
+          "prompt": "Прочитай roles/frontend.md, docs/contracts/api.md и docs/acceptance.md. G1: реализуй против мока выбор машины/проверки, кнопку диагностики, чат, draft, подтверждение, ошибки и негативные состояния. Обработай stale без автоматического retry submit. Пиши только в frontend/. Не вызывай ML/LLM/ТОиР напрямую. Не коммить и не пушить. Верни файлы и проверки.",
+          "allowed_paths": ["frontend"]
+        },
+        {
+          "id": "qa",
+          "prompt": "Прочитай roles/tester.md, docs/acceptance.md и docs/contracts/api.md. G1: подготовь contract/integration/e2e проверки сквозного мок-пути, запретов, draft→чат→submit, параллельного submit и гонки диагностики. Используй fake/transport doubles, не меняй stubs и не запускай реальные Kimi/LLM. Пиши только в tests/. Не коммить и не пушить. Верни файлы, команды и непокрытые риски.",
+          "allowed_paths": ["tests"]
+        }
+      ],
+      "required_paths": ["backend", "agent", "rag", "frontend", "tests"],
+      "test_command": [".venv/bin/python", "-m", "pytest", "tests"],
+      "manual_checks": [
+        {"id": "G1-E2E", "description": "G1: сквозной мок-путь и запрещённая заявка проверены человеком"},
+        {"id": "UI-01", "description": "Обязательный путь UI и подтверждение проекта проверены"},
+        {"id": "T-09", "description": "Конкурентный submit не создаёт два вызова на уровне приложения"}
+      ]
+    },
+    "g2": {
+      "tasks": [
+        {
+          "id": "backend-agent",
+          "prompt": "Прочитай текущие backend/agent, roles/backend.md, roles/ai_engineer.md, docs/architecture.md и contracts. G2: подключи реальные адаптеры, политики, фиксированные поисковые попытки, Evidence Validator и AgentResult. Не вызывай LLM повторно при создании draft. Пиши только backend/ и agent/, сохрани работающий G1. Не меняй общие contracts и другие зоны. Не коммить/пушить. Верни файлы и проверки.",
+          "allowed_paths": ["backend", "agent"]
+        },
+        {
+          "id": "rag",
+          "prompt": "Прочитай текущие rag/, roles/data_rag_engineer.md и docs/contracts/rag_index.md. G2: реализуй реальные PDF/OCR/chunks/index, детерминированные IDs, фильтр, соседние чанки и первый golden set. Сохраняй воспроизводимость и не изменяй исходники. Пиши только rag/. Не коммить/пушить. Верни файлы, статистику и проверки.",
+          "allowed_paths": ["rag"]
+        },
+        {
+          "id": "frontend",
+          "prompt": "Прочитай текущие frontend/, roles/frontend.md, docs/contracts/api.md и docs/acceptance.md. G2: подключи реальный API, раздели источники диагностики/чата/draft, добавь восстановление snapshot и мобильные негативные состояния. Пиши только frontend/. Не коммить/пушить. Верни файлы и проверки.",
+          "allowed_paths": ["frontend"]
+        },
+        {
+          "id": "qa",
+          "prompt": "Прочитай roles/tester.md и docs/acceptance.md. G2: добавь реальные интеграционные проверки PDF/RAG/ML, fault injection, ссылки с подменой, OCR и многостраничные доказательства. Не меняй stubs, не используй реальный LLM в тестах. Пиши только tests/. Не коммить/пушить. Верни результаты и дефекты.",
+          "allowed_paths": ["tests"]
+        }
+      ],
+      "required_paths": ["backend", "agent", "rag", "frontend", "tests", "data/vehicles.json"],
+      "test_command": [".venv/bin/python", "-m", "pytest", "tests"],
+      "manual_checks": [
+        {"id": "AG-01", "description": "Объяснение отклонения, причины, риски и процедуры сверены"},
+        {"id": "RAG-05", "description": "OCR и числа/единицы демонстрационных заявок сверены с изображением PDF"},
+        {"id": "RAG-06", "description": "Golden set по двигателям и обязательные факты проверены"},
+        {"id": "RAG-10", "description": "Валидная цитата другого узла не даёт EVIDENCE_READY"},
+        {"id": "RAG-11", "description": "Многостраничная процедура проверена вручную"}
+      ]
+    },
+    "g3": {
+      "tasks": [
+        {
+          "id": "backend-agent",
+          "prompt": "Прочитай текущие backend/agent и docs/acceptance.md. G3: исправь только подтверждённые функциональные дефекты политики, состояний, заявок и интеграции. Не добавляй необязательные функции. Пиши backend/ и agent/, запускай связанные тесты. Не коммить/пушить. Верни diff и результаты.",
+          "allowed_paths": ["backend", "agent"]
+        },
+        {
+          "id": "rag",
+          "prompt": "Прочитай текущие rag/ и docs/acceptance.md. G3: заверши все PDF и воспроизводимую сборку, исправь измеренные retrieval/OCR ошибки. Не настраивай под отдельные контрольные ID. Пиши только rag/. Не коммить/пушить. Верни golden set и результаты.",
+          "allowed_paths": ["rag"]
+        },
+        {
+          "id": "frontend",
+          "prompt": "Прочитай текущие frontend/ и docs/acceptance.md. G3: исправь подтверждённые UI/мобильные/доступностью дефекты без новых функций. Пиши только frontend/. Не коммить/пушить. Верни проверки.",
+          "allowed_paths": ["frontend"]
+        },
+        {
+          "id": "qa",
+          "prompt": "Прочитай roles/tester.md и docs/acceptance.md. G3: выполни функциональные блокеры и первичный ML+Diagnostic Policy прогон, классифицируй дефекты. Полную матрицу и повтор перед G4 не считай автоматически пройденными. Пиши только tests/. Не коммить/пушить. Верни результаты.",
+          "allowed_paths": ["tests"]
+        }
+      ],
+      "required_paths": ["backend", "agent", "rag", "frontend", "tests", "data/vehicles.json"],
+      "test_command": [".venv/bin/python", "-m", "pytest", "tests"],
+      "manual_checks": [
+        {"id": "S-02", "description": "Сбой записи не даёт диагноз и заявку"},
+        {"id": "S-04", "description": "Помехи и низкая уверенность явно показаны"},
+        {"id": "T-01", "description": "Содержание валидной заявки сверено с диагностикой и PDF"},
+        {"id": "T-02", "description": "Отсутствие инструкции сообщено, дефектовка без отправки проверена"},
+        {"id": "T-06", "description": "Работы, запчасти и нормативы сверены с доказательствами"},
+        {"id": "UI-07", "description": "Мобильные негативные состояния проверены"}
+      ]
+    },
+    "g4": {
+      "tasks": [],
+      "required_paths": ["README.md", "docs/acceptance.md", "data/vehicles.json", "stubs", ".git"],
+      "pdf_count": 6,
+      "test_command": [".venv/bin/python", "-m", "pytest", "tests"],
+      "manual_checks": [
+        {"id": "REL-01", "description": "Чистый запуск по README воспроизведён"},
+        {"id": "REL-02", "description": "Размещение данных и сборка индекса воспроизведены"},
+        {"id": "REL-03", "description": "Секреты отсутствуют в репозитории и frontend"},
+        {"id": "REL-04", "description": "Открытый репозиторий и история с начала спринта проверены"},
+        {"id": "REL-05", "description": "Библиотеки, модели, API, лицензии и прежние наработки раскрыты"},
+        {"id": "REL-06", "description": "Видео до 3 минут без монтажа и все обязательные сцены проверены"},
+        {"id": "REL-07", "description": "Версия и порядок живой демонстрации готовы"},
+        {"id": "S-02", "description": "Сбой записи: диагноз и заявка отсутствуют, предложена новая запись"},
+        {"id": "S-03", "description": "quality=bad имеет приоритет над остальными полями и запрещает выводы"},
+        {"id": "S-04", "description": "Помехи и низкая уверенность явно показаны"},
+        {"id": "AG-01", "description": "Объяснение отклонения, причины, риски и проверки сверены"},
+        {"id": "AG-02", "description": "Ссылки каждого ответа чата соответствуют именно ему"},
+        {"id": "RAG-01", "description": "Manifest шести PDF сверен"},
+        {"id": "RAG-04", "description": "Общее руководство ЗМЗ и ограничения модификаций проверены"},
+        {"id": "RAG-05", "description": "OCR, пустые страницы, числа и единицы сверены с PDF"},
+        {"id": "RAG-06", "description": "Golden set и обязательные факты проверены"},
+        {"id": "RAG-08", "description": "Отсутствие ответа после всех поисковых попыток проверено"},
+        {"id": "RAG-09", "description": "Две чистые сборки индекса и повтор golden set сравнены"},
+        {"id": "RAG-10", "description": "Высокий score и цитата другого узла не допускают заявку"},
+        {"id": "RAG-11", "description": "Многостраничная процедура сверена"},
+        {"id": "T-01", "description": "Все поля валидной заявки сверены с диагностикой и PDF"},
+        {"id": "T-02", "description": "Отсутствие инструкции и запрет заявки подтверждены"},
+        {"id": "T-03", "description": "Общий осмотр не обходит EVIDENCE_MISSING"},
+        {"id": "T-06", "description": "Работы, запчасти, числа и единицы подтверждены доказательствами"},
+        {"id": "T-07", "description": "Приоритет и его основание проверены"},
+        {"id": "T-08", "description": "Отправка только после явного подтверждения актуального draft"},
+        {"id": "T-11", "description": "Ошибки ТОиР и неопределённый исход проверены без ложного номера"},
+        {"id": "UI-01", "description": "Обязательный пользовательский путь проверен"},
+        {"id": "UI-02", "description": "Прозрачность и собственные источники ответов проверены"},
+        {"id": "UI-03", "description": "Загрузка, ошибки, отсутствие ответа и retry проверены"},
+        {"id": "UI-04", "description": "Мобильный экран проверен"},
+        {"id": "UI-05", "description": "Desktop-интерфейс проверен"},
+        {"id": "UI-06", "description": "Ошибки без stack trace и секретов проверены"},
+        {"id": "UI-07", "description": "Мобильные негативные состояния проверены"},
+        {"id": "UI-08", "description": "Базовая доступность проверена"},
+        {"id": "UI-09", "description": "Новая акустическая запись отличается от технического retry"},
+        {"id": "UI-10", "description": "Потеря сессии не вызывает автоматический submit"}
+      ]
+    }
+  }
+}

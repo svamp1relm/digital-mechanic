@@ -1,0 +1,14 @@
+.pao/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.coverage
+htmlcov/
+.venv/
+node_modules/
+# Заводские PDF, исходные материалы и извлечённые RAG-тексты/индексы не коммитим
+# (требование организаторов 26.11.2026, docs/data_governance.md).
+data/
+source_materials/
+.tools/
+007_хакатон_ИИ.zip
