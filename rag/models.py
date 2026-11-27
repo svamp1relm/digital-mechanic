@@ -85,6 +85,7 @@ class RetrievalHit:
     engine_models: tuple[str, ...]
     score: float
     extraction_method: str
+    context_for: str | None = None
 
     def __post_init__(self) -> None:
         _non_empty(self.chunk_id, "chunk_id")
@@ -107,9 +108,11 @@ class RetrievalHit:
         object.__setattr__(self, "score", float(self.score))
         if self.extraction_method not in {"text", "ocr", "mixed"}:
             raise ValueError("unsupported extraction_method")
+        if self.context_for is not None:
+            _non_empty(self.context_for, "context_for")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "chunk_id": self.chunk_id,
             "text": self.text,
             "document": self.document,
@@ -118,6 +121,9 @@ class RetrievalHit:
             "score": self.score,
             "extraction_method": self.extraction_method,
         }
+        if self.context_for is not None:
+            result["context_for"] = self.context_for
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,12 +156,19 @@ class RetrievalResponse:
     outcome: str
     search_config_id: str
     limit: int
+    warnings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _non_empty(self.index_build_id, "index_build_id")
         _non_empty(self.engine_model, "engine_model")
         _non_empty(self.search_config_id, "search_config_id")
         object.__setattr__(self, "hits", tuple(self.hits))
+        object.__setattr__(self, "warnings", tuple(self.warnings))
+        if any(
+            not isinstance(warning, str) or not warning.strip()
+            for warning in self.warnings
+        ):
+            raise ValueError("warnings must contain non-empty strings")
         expected_outcome = "candidates" if self.hits else "no_candidates"
         if self.outcome != expected_outcome:
             raise ValueError(f"outcome must be {expected_outcome}")
@@ -163,7 +176,7 @@ class RetrievalResponse:
             raise ValueError("invalid limit")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "index_build_id": self.index_build_id,
             "engine_model": self.engine_model,
             "hits": [hit.to_dict() for hit in self.hits],
@@ -171,6 +184,9 @@ class RetrievalResponse:
             "search_config_id": self.search_config_id,
             "limit": self.limit,
         }
+        if self.warnings:
+            result["warnings"] = list(self.warnings)
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +229,20 @@ class Chunk:
             raise ValueError("chunk_index must be a non-negative integer")
         if self.extraction_method not in {"text", "ocr", "mixed"}:
             raise ValueError("unsupported extraction_method")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "chunk_id": self.chunk_id,
+            "text": self.text,
+            "doc_id": self.doc_id,
+            "document": self.document,
+            "doc_title": self.doc_title,
+            "page": self.page,
+            "engine_models": list(self.engine_models),
+            "extraction_method": self.extraction_method,
+            "chunk_index": self.chunk_index,
+            "section_path": list(self.section_path),
+        }
 
     def to_hit(self, score: float) -> RetrievalHit:
         return RetrievalHit(

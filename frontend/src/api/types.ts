@@ -18,8 +18,9 @@ export interface CheckRef {
 export interface Vehicle {
   vehicle_id: string;
   label: string;
-  model: string;
+  model: string | null;
   engine_model: string;
+  fuel?: 'дизель' | 'бензин' | null;
   checks: CheckRef[];
 }
 
@@ -50,7 +51,9 @@ export interface TicketDraftView {
   anomaly_type: string;
   anomaly_title: string;
   conclusion: string;
+  proposed_urgency: Urgency;
   urgency: Urgency;
+  urgency_overridden: boolean;
   urgency_reason: string;
   operations: string[];
   spare_parts: string[];
@@ -67,6 +70,7 @@ export interface SessionSnapshot {
   explanation: string | null;
   sources: SourceRef[];
   decision_reasons: string[];
+  warnings: string[];
   can_create_draft: boolean;
   active_draft: TicketDraftView | null;
   ticket_number: string | null;
@@ -130,6 +134,12 @@ export interface ConversationApi {
     expectedRevision: number,
   ): Promise<MessageResponse>;
   createDraft(conversationId: string, expectedRevision: number): Promise<DraftResponse>;
+  updateUrgency(
+    conversationId: string,
+    draftId: string,
+    urgency: Urgency,
+    expectedRevision: number,
+  ): Promise<DraftResponse>;
   submitDraft(
     conversationId: string,
     draftId: string,

@@ -5,13 +5,13 @@ import { StateNotice } from './StateNotice';
 const statusLabels: Record<string, string> = {
   normal: 'Норма',
   anomaly: 'Обнаружено отклонение',
-  recording_error: 'Ошибка записи',
+  check_failed: 'Ошибка записи',
 };
 
 const qualityLabels: Record<string, string> = {
   good: 'Хорошее',
   bad: 'Непригодное',
-  noisy: 'С помехами',
+  warning: 'С помехами',
 };
 
 function valueOrMissing(value: string | number | null): string {
@@ -24,6 +24,9 @@ function percent(value: number | null): string {
 
 export function DiagnosticPanel({ session }: { session: SessionSnapshot }) {
   const diagnostic = session.diagnostic;
+  const confidenceWarning = session.state === 'ANOMALY_UNCONFIRMED' || Boolean(
+    diagnostic?.status === 'anomaly' && diagnostic.confidence !== null && diagnostic.confidence < 0.5,
+  );
   return (
     <div className="diagnostic-stack">
       <StateNotice state={session.state} />
@@ -66,6 +69,18 @@ export function DiagnosticPanel({ session }: { session: SessionSnapshot }) {
               <dd>{valueOrMissing(diagnostic.model_version)}</dd>
             </div>
           </dl>
+          {confidenceWarning ? (
+            <div className="confidence-warning" role="alert">
+              <strong>Низкая уверенность в отклонении.</strong>
+              <span>Получено: {percent(diagnostic.confidence)}; порог кандидата — 50%. Текущий результат не разрешает создать заявку.</span>
+            </div>
+          ) : null}
+          {session.warnings.length > 0 ? (
+            <div className="confidence-warning" role="note">
+              <strong>Предупреждения поиска по руководствам.</strong>
+              <ul>{session.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+            </div>
+          ) : null}
           {diagnostic.description ? <p className="diagnostic-description">{diagnostic.description}</p> : null}
         </section>
       ) : null}
@@ -80,11 +95,11 @@ export function DiagnosticPanel({ session }: { session: SessionSnapshot }) {
         </section>
       ) : null}
 
-      {session.explanation ? (
+      {session.explanation || session.sources.length > 0 ? (
         <section className="panel explanation-panel" aria-labelledby="explanation-title">
           <span className="eyebrow">Объяснение и руководства</span>
           <h3 id="explanation-title">Что проверить дальше</h3>
-          <p>{session.explanation}</p>
+          {session.explanation ? <p>{session.explanation}</p> : null}
           <SourceList
             sources={session.sources}
             title="Источники диагностического объяснения"

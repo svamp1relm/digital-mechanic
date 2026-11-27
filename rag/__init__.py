@@ -23,14 +23,25 @@ from .models import (
     normalize_quote,
 )
 from .orchestration import DeclarativeToolSelector, ToolContext, ToolDecision, ToolRule
-from .service import MockRAGService, SearchConfig, build_diagnostic_requests
+from .service import (
+    CANDIDATE_THRESHOLD,
+    NO_CANDIDATES_WARNING,
+    SCORE_WARNING,
+    IndexedRAGService,
+    MockRAGService,
+    SearchConfig,
+    build_diagnostic_requests,
+)
 from .validation import SourceIssue, SourceValidationResult, SourceValidator
 
 __all__ = [
+    "CANDIDATE_THRESHOLD",
     "ENGINE_MODEL",
     "FOREIGN_ENGINE_MODEL",
     "INDEX_BUILD_ID",
+    "IndexedRAGService",
     "MOCK_DIAGNOSTIC_CONTEXT",
+    "NO_CANDIDATES_WARNING",
     "VEHICLE_ID",
     "Chunk",
     "DeclarativeToolSelector",
@@ -39,6 +50,7 @@ __all__ = [
     "RetrievalHit",
     "RetrievalRequest",
     "RetrievalResponse",
+    "SCORE_WARNING",
     "SearchConfig",
     "SourceIssue",
     "SourceRef",

@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from agent.models import (
     AgentResult,
+    ApplicabilityAssessment,
     EvidenceItem,
     RetrievalHit,
     RetrievalResponse,
@@ -87,6 +88,14 @@ def make_applicable_result(hit: RetrievalHit | None = None) -> AgentResult:
         outcome="answer",
         verdict="applicable",
         answer="Отклонение подтверждено, процедура найдена.",
+        applicability=ApplicabilityAssessment(
+            node="Топливная аппаратура",
+            symptom="Отклонение топливоподачи",
+            action=procedure,
+            engine_model=hit.engine_models[0],
+            direct_procedure=True,
+            sources=(source,),
+        ),
         conclusion=conclusion,
         procedure=procedure,
         works=(work,),

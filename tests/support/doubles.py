@@ -75,6 +75,7 @@ class FakeRetrieval:
         vehicle_id: str,
         session_id: str | None,
         limit: int = 5,
+        after: int = 1,
     ) -> RetrievalResponse:
         self.calls.append(
             RetrievalCall(query, engine_model, vehicle_id, session_id, limit)

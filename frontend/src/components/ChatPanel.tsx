@@ -1,17 +1,20 @@
 import type { FormEvent } from 'react';
 import type { ChatMessage } from '../api/types';
+import type { ChatSuggestion } from '../domain/suggestions';
 import { SourceList } from './SourceList';
 
 interface ChatPanelProps {
   messages: ChatMessage[];
   value: string;
+  suggestion: ChatSuggestion | null;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  onSuggest: (question: string) => void;
   disabled: boolean;
   busy: boolean;
 }
 
-export function ChatPanel({ messages, value, onChange, onSubmit, disabled, busy }: ChatPanelProps) {
+export function ChatPanel({ messages, value, suggestion, onChange, onSubmit, onSuggest, disabled, busy }: ChatPanelProps) {
   function submit(event: FormEvent) {
     event.preventDefault();
     onSubmit();
@@ -30,8 +33,21 @@ export function ChatPanel({ messages, value, onChange, onSubmit, disabled, busy 
       <div className="messages" aria-live="polite" aria-relevant="additions">
         {messages.length === 0 ? (
           <div className="chat-empty">
-            <strong>Уточните процедуру или норматив</strong>
-            <p>Например: «Что проверить перед снятием натяжителя?» Каждый ответ получит собственные ссылки.</p>
+            <strong>{suggestion ? 'Подсказка по текущей проверке' : 'Уточните процедуру или норматив'}</strong>
+            {suggestion ? (
+              <button
+                className="chat-suggestion"
+                type="button"
+                onClick={() => onSuggest(suggestion.question)}
+                disabled={disabled || busy}
+                aria-label={`Спросить: ${suggestion.question}`}
+              >
+                <strong>{suggestion.label}</strong>
+                <span>Спросить по этому случаю</span>
+              </button>
+            ) : (
+              <p>Можно спросить процедуру, норматив или термин, например OCR. Ответы по руководству получат собственные ссылки.</p>
+            )}
           </div>
         ) : messages.map((message) => (
           <article className={`message message-${message.role}`} key={message.id}>

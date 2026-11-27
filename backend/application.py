@@ -1,3 +1,5 @@
+import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -13,7 +15,7 @@ from agent.orchestrator import (
     ToolContext,
     ToolSelectionError,
 )
-from agent.service import AgentService
+from agent.service import AgentService, llm_call_context
 from backend.adapters import (
     MLAdapter,
     RetrievalService,
@@ -21,7 +23,7 @@ from backend.adapters import (
     VehicleRepository,
 )
 from backend.errors import AppError, invalid_state, stale_session
-from backend.evidence import EvidenceValidator
+from backend.evidence import EvidenceValidator, InsufficientApplicability
 from backend.models import (
     Diagnostic,
     DraftResponse,
@@ -30,7 +32,15 @@ from backend.models import (
     SubmitResponse,
     Vehicle,
 )
-from backend.policy import DiagnosticPolicy
+from backend.policy import DiagnosticPolicy, DiagnosticSearchPolicy
+from agent.models import LLM_VALIDATION_DETAILS, LLM_VALIDATION_RETRY
+from backend.questions import (
+    chat_retrieval_queries,
+    glossary_retrieval,
+    is_glossary_question,
+    no_candidates_answer,
+)
+from backend.retrieval import merge_chat_responses, merge_diagnostic_responses
 from backend.state import Operation, SessionRecord, StoredDraft, VerifiedEvidence
 from backend.tickets import TicketService
 
@@ -56,6 +66,7 @@ class ApplicationService:
         agent: AgentService,
         tickets: TicketGateway,
         policy: DiagnosticPolicy | None = None,
+        search_policy: DiagnosticSearchPolicy | None = None,
         validator: EvidenceValidator | None = None,
         orchestrator: DeclarativeToolOrchestrator | None = None,
         ticket_service: TicketService | None = None,
@@ -66,6 +77,7 @@ class ApplicationService:
         self._agent = agent
         self._tickets = tickets
         self._policy = policy or DiagnosticPolicy()
+        self._search_policy = search_policy or DiagnosticSearchPolicy()
         self._validator = validator or EvidenceValidator()
         self._orchestrator = orchestrator or DeclarativeToolOrchestrator()
         self._ticket_service = ticket_service or TicketService()
@@ -108,7 +120,9 @@ class ApplicationService:
                 ),
                 Tool.DIAGNOSE,
             )
-            outcome = await self._load_diagnostic(session.vehicle, session_id)
+            outcome = await self._load_diagnostic(
+                session.vehicle, session_id, conversation_id
+            )
             return await self._commit_diagnostic(session, operation, outcome)
         finally:
             await self._release(session, operation)
@@ -138,7 +152,11 @@ class ApplicationService:
                 if evidence is None or session.diagnostic is None:
                     raise invalid_state("Проверенные доказательства отсутствуют.")
                 references = self._validator.validate_diagnostic(
-                    evidence.result, evidence.retrieval, session.vehicle.engine_model
+                    evidence.result,
+                    evidence.retrieval,
+                    session.vehicle.engine_model,
+                    saved_draft=True,
+                    anomaly_type=session.diagnostic.anomaly_type,
                 )
                 urgency, urgency_reason = self._policy.urgency(session.diagnostic)
                 revision = session.revision + 1
@@ -157,6 +175,38 @@ class ApplicationService:
                 session.revision = revision
                 session.state = "DRAFT_READY"
                 return DraftResponse(draft=draft.view, session=session.snapshot())
+            finally:
+                if session.active_operation == operation:
+                    session.active_operation = None
+
+    async def update_urgency(
+        self,
+        conversation_id: str,
+        draft_id: str,
+        urgency: str,
+        expected_revision: int,
+    ) -> DraftResponse:
+        session = self._session(conversation_id)
+        async with session.lock:
+            if session.state == "SUBMITTED" or session.ticket_number is not None:
+                raise AppError(
+                    409, "TICKET_ALREADY_SUBMITTED", "Этот проект уже отправлен."
+                )
+            self._raise_if_busy(session, "urgency")
+            self._check_revision(session, expected_revision)
+            draft = session.active_draft
+            if draft is None or draft.view.draft_id != draft_id:
+                raise AppError(404, "DRAFT_NOT_FOUND", "Проект заявки не найден.")
+            if session.state != "DRAFT_READY":
+                raise invalid_state("Приоритет можно изменить только у актуального проекта.")
+            operation = Operation.new("urgency", expected_revision)
+            session.active_operation = operation
+            try:
+                revision = session.revision + 1
+                updated = self._ticket_service.update_urgency(draft, urgency, revision)
+                session.active_draft = updated
+                session.revision = revision
+                return DraftResponse(draft=updated.view, session=session.snapshot())
             finally:
                 if session.active_operation == operation:
                     session.active_operation = None
@@ -182,17 +232,48 @@ class ApplicationService:
             vehicle = session.vehicle
             diagnostic_session_id = session.diagnostic_session_id
 
-        retrieval = await self._retrieval.search(
-            query=text,
-            engine_model=vehicle.engine_model,
-            vehicle_id=vehicle.vehicle_id,
-            session_id=diagnostic_session_id,
+        glossary = is_glossary_question(text)
+        if glossary:
+            retrieval = glossary_retrieval(vehicle.engine_model)
+        else:
+            responses: list[RetrievalResponse] = []
+            last_response: RetrievalResponse | None = None
+            for query in chat_retrieval_queries(text):
+                response = await self._retrieval.search(
+                    query=query,
+                    engine_model=vehicle.engine_model,
+                    vehicle_id=vehicle.vehicle_id,
+                    session_id=diagnostic_session_id,
+                    after=3,
+                )
+                response = self._validate_retrieval_response(response)
+                self._validator.validate_retrieval(response, vehicle.engine_model)
+                last_response = response
+                if response.hits:
+                    responses.append(response)
+            if responses:
+                retrieval = merge_chat_responses(tuple(responses))
+            else:
+                if last_response is None:
+                    raise AppError(503, "RAG_UNAVAILABLE", "Поиск не выполнен.")
+                retrieval = last_response
+        result = await self._validated_agent_result(
+            retrieval,
+            vehicle.engine_model,
+            lambda current: self._agent.answer(text, current),
+            lambda result, current: self._validator.validate_chat(
+                result, current, vehicle.engine_model, text
+            ),
+            conversation_id=conversation_id,
+            operation="chat",
         )
-        retrieval = self._validate_retrieval_response(retrieval)
-        self._validator.validate_retrieval(retrieval, vehicle.engine_model)
-        result = await self._agent.answer(text, retrieval)
-        result = self._validate_agent_result(result)
-        self._validator.validate_chat(result, retrieval, vehicle.engine_model)
+        if not glossary and not retrieval.hits:
+            result = result.model_copy(
+                update={
+                    "answer": no_candidates_answer(vehicle.engine_model),
+                    "sources": (),
+                }
+            )
 
         async with session.lock:
             if session.revision != revision:
@@ -276,7 +357,7 @@ class ApplicationService:
             await self._release(session, operation)
 
     async def _load_diagnostic(
-        self, vehicle: Vehicle, session_id: str
+        self, vehicle: Vehicle, session_id: str, conversation_id: str
     ) -> DiagnosticOutcome:
         diagnostic = await self._ml.diagnose(vehicle.vehicle_id, session_id)
         try:
@@ -295,7 +376,12 @@ class ApplicationService:
             raise AppError(
                 502, "ML_BAD_RESPONSE", "Для отклонения не указаны его код и название."
             )
-        decision = self._policy.evaluate(diagnostic)
+        decision = self._policy.evaluate(diagnostic, vehicle)
+        warning_prefix = (
+            f"{decision.explanation}\n\n"
+            if diagnostic.signal_quality == "warning"
+            else ""
+        )
         if not decision.requires_evidence:
             return DiagnosticOutcome(
                 diagnostic,
@@ -310,27 +396,43 @@ class ApplicationService:
             return DiagnosticOutcome(
                 diagnostic,
                 "EVIDENCE_MISSING",
-                "Применимая инструкция не найдена в доступном индексе. Рекомендована дефектовка.",
+                warning_prefix
+                + "Применимая инструкция не найдена в доступном индексе. Рекомендована дефектовка.",
                 (),
                 decision.reasons + ("fixed_search_attempts_exhausted", "ticket_forbidden"),
                 retrieval,
             )
 
-        result = await self._agent.diagnose(
-            DiagnosticInput(
-                anomaly_type=diagnostic.anomaly_type,
-                anomaly_title=diagnostic.anomaly_title,
-                description=diagnostic.description,
-            ),
-            retrieval,
+        diagnostic_input = DiagnosticInput(
+            anomaly_type=diagnostic.anomaly_type,
+            anomaly_title=diagnostic.anomaly_title,
+            description=diagnostic.description,
         )
-        result = self._validate_agent_result(result)
-        self._validator.validate_diagnostic(result, retrieval, vehicle.engine_model)
+        references: tuple[SourceRef, ...] = ()
+
+        def validate_result(result: AgentResult, current: RetrievalResponse) -> None:
+            nonlocal references
+            references = self._validator.validate_diagnostic(
+                result,
+                current,
+                vehicle.engine_model,
+                anomaly_type=diagnostic.anomaly_type,
+            )
+
+        result = await self._validated_agent_result(
+            retrieval,
+            vehicle.engine_model,
+            lambda current: self._agent.diagnose(diagnostic_input, current),
+            validate_result,
+            conversation_id=conversation_id,
+            operation="diagnostics",
+        )
         if result.outcome != "answer" or result.verdict != "applicable":
             return DiagnosticOutcome(
                 diagnostic,
                 "EVIDENCE_MISSING",
-                result.answer or "Применимая инструкция не подтверждена.",
+                warning_prefix
+                + (result.answer or "Применимая инструкция не подтверждена."),
                 result.sources,
                 decision.reasons + (f"verdict_{result.verdict}", "ticket_forbidden"),
                 retrieval,
@@ -341,11 +443,12 @@ class ApplicationService:
             retrieval=retrieval,
             engine_model=vehicle.engine_model,
         )
+        explanation = warning_prefix + result.answer
         return DiagnosticOutcome(
             diagnostic,
             "EVIDENCE_READY",
-            result.answer,
-            result.sources,
+            explanation,
+            references,
             decision.reasons + ("applicable_procedure_validated",),
             retrieval,
             verified,
@@ -354,11 +457,8 @@ class ApplicationService:
     async def _retrieve_diagnostic(
         self, vehicle: Vehicle, diagnostic: Diagnostic
     ) -> RetrievalResponse:
-        queries = (
-            diagnostic.anomaly_title,
-            f"{diagnostic.anomaly_title} {diagnostic.description}",
-            f"{diagnostic.anomaly_type} {diagnostic.anomaly_title} {diagnostic.description}",
-        )
+        queries = self._search_policy.queries(diagnostic)
+        responses: list[RetrievalResponse] = []
         last_response: RetrievalResponse | None = None
         for query in queries:
             response = await self._retrieval.search(
@@ -366,12 +466,15 @@ class ApplicationService:
                 engine_model=vehicle.engine_model,
                 vehicle_id=vehicle.vehicle_id,
                 session_id=diagnostic.session_id,
+                after=1,
             )
             response = self._validate_retrieval_response(response)
             self._validator.validate_retrieval(response, vehicle.engine_model)
             last_response = response
             if response.hits:
-                return response
+                responses.append(response)
+        if responses:
+            return merge_diagnostic_responses(tuple(responses))
         if last_response is None:
             raise AppError(503, "RAG_UNAVAILABLE", "Поиск не выполнен.", retryable=True)
         return last_response
@@ -394,6 +497,7 @@ class ApplicationService:
             session.explanation = outcome.explanation
             session.sources = outcome.sources
             session.decision_reasons = outcome.reasons
+            session.warnings = outcome.retrieval.warnings if outcome.retrieval else ()
             session.verified_evidence = outcome.verified_evidence
             session.active_draft = None
             session.index_build_id = (
@@ -413,7 +517,7 @@ class ApplicationService:
             or diagnostic != evidence.diagnostic
             or session.verified_evidence is not evidence
             or session.index_build_id != draft.index_build_id
-            or not self._policy.evaluate(diagnostic).requires_evidence
+            or not self._policy.evaluate(diagnostic, session.vehicle).requires_evidence
         ):
             raise AppError(
                 422,
@@ -425,11 +529,66 @@ class ApplicationService:
             evidence.retrieval,
             session.vehicle.engine_model,
             saved_draft=True,
+            anomaly_type=diagnostic.anomaly_type,
         )
         if references != draft.view.references:
             raise AppError(
                 422, "EVIDENCE_INVALID", "Содержание или источники проекта изменились."
             )
+
+    async def _validated_agent_result(
+        self,
+        retrieval: RetrievalResponse,
+        engine_model: str,
+        call: Callable[[RetrievalResponse], Awaitable[AgentResult]],
+        validate: Callable[[AgentResult, RetrievalResponse], object],
+        *,
+        conversation_id: str,
+        operation: str,
+    ) -> AgentResult:
+        current = retrieval
+        for attempt in range(2):
+            retry_warnings = [*retrieval.warnings, LLM_VALIDATION_RETRY]
+            try:
+                with llm_call_context(conversation_id, operation):
+                    result = self._validate_agent_result(await call(current))
+                result = self._validator.sanitize_diagnostic(
+                    result, current, engine_model
+                )
+                validate(result, current)
+                return result
+            except AppError as exc:
+                if exc.code != "LLM_BAD_RESPONSE" or attempt == 1:
+                    raise
+                retry_warnings.append(
+                    f"{LLM_VALIDATION_DETAILS}:"
+                    + json.dumps(exc.details, ensure_ascii=False, sort_keys=True)
+                )
+            except InsufficientApplicability:
+                return result.model_copy(
+                    update={
+                        "outcome": "insufficient_evidence",
+                        "verdict": "uncertain",
+                        "applicability": result.applicability.model_copy(
+                            update={"direct_procedure": False}
+                        ),
+                        "conclusion": None,
+                        "procedure": None,
+                        "works": (),
+                        "parts": (),
+                        "evidence": (),
+                        "sources": result.sources
+                        or tuple(
+                            dict.fromkeys(
+                                source
+                                for item in result.evidence
+                                for source in item.sources
+                            )
+                        ),
+                    }
+                )
+            current = retrieval.model_copy(update={"warnings": tuple(retry_warnings)})
+        raise AssertionError("bounded agent retry exhausted without a result")
 
     @staticmethod
     def _validate_agent_result(result: AgentResult) -> AgentResult:

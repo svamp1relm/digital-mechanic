@@ -10,10 +10,11 @@ const urgencyLabels: Record<Urgency, string> = {
 interface DraftCardProps {
   session: SessionSnapshot;
   onConfirm: () => void;
+  onUrgencyChange: (urgency: Urgency) => void;
   busy: boolean;
 }
 
-export function DraftCard({ session, onConfirm, busy }: DraftCardProps) {
+export function DraftCard({ session, onConfirm, onUrgencyChange, busy }: DraftCardProps) {
   const draft = session.active_draft;
   if (!draft) return null;
   const submitted = session.state === 'SUBMITTED' && Boolean(session.ticket_number);
@@ -22,7 +23,7 @@ export function DraftCard({ session, onConfirm, busy }: DraftCardProps) {
     <section className="panel draft-card" aria-labelledby="draft-title">
       <div className="section-heading">
         <div>
-          <span className="eyebrow">Неизменяемый проект · rev. {draft.revision}</span>
+          <span className="eyebrow">Доказательства неизменны · rev. {draft.revision}</span>
           <h2 id="draft-title">Заявка на обслуживание</h2>
         </div>
         <span className={`urgency urgency-${draft.urgency}`}>{urgencyLabels[draft.urgency]} приоритет</span>
@@ -47,8 +48,24 @@ export function DraftCard({ session, onConfirm, busy }: DraftCardProps) {
         <h3>Заключение</h3>
         <p>{draft.conclusion}</p>
       </div>
+      <div className="draft-section urgency-control">
+        <h3>Приоритет</h3>
+        <p>Предложение агента: {urgencyLabels[draft.proposed_urgency].toLowerCase()}.</p>
+        <label htmlFor={`urgency-${draft.draft_id}`}>Итоговый приоритет по решению механика</label>
+        <select
+          id={`urgency-${draft.draft_id}`}
+          value={draft.urgency}
+          onChange={(event) => onUrgencyChange(event.target.value as Urgency)}
+          disabled={busy || submitted}
+        >
+          {Object.entries(urgencyLabels).map(([value, label]) => (
+            <option value={value} key={value}>{label}</option>
+          ))}
+        </select>
+        {draft.urgency_overridden ? <p role="status">Приоритет изменён механиком; требуется новое подтверждение.</p> : null}
+      </div>
       <div className="draft-section">
-        <h3>Основание приоритета</h3>
+        <h3>Основание предложения агента</h3>
         <p>{draft.urgency_reason}</p>
       </div>
       <div className="draft-columns">

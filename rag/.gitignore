@@ -1,0 +1,5 @@
+.index*/
+.ocr-probe/
+__pycache__/
+*.py[cod]
+*.pdf

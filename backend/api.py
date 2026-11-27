@@ -1,3 +1,4 @@
+import logging
 import os
 from pathlib import Path
 
@@ -5,13 +6,8 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from agent.service import MockAgentService
-from backend.adapters import (
-    HttpMLAdapter,
-    HttpTicketGateway,
-    JsonVehicleRepository,
-    MockRetrievalService,
-)
+from agent.service import HttpAgentService
+from backend.adapters import HttpMLAdapter, HttpTicketGateway, JsonVehicleRepository
 from backend.application import ApplicationService
 from backend.errors import AppError
 from backend.models import (
@@ -24,8 +20,10 @@ from backend.models import (
     SessionSnapshot,
     SubmitRequest,
     SubmitResponse,
+    UpdateUrgencyRequest,
     Vehicle,
 )
+from backend.retrieval import IndexedRAGAdapter
 
 
 LEGACY_TICKET_FIELDS = {
@@ -39,18 +37,59 @@ LEGACY_TICKET_FIELDS = {
 
 
 def create_app(service: ApplicationService | None = None) -> FastAPI:
+    agent_logger = logging.getLogger("agent.service")
+    agent_logger.setLevel(os.getenv("LLM_LOG_LEVEL", "INFO").upper())
+    if not agent_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+        agent_logger.addHandler(handler)
+    agent_logger.propagate = False
     if service is None:
         root = Path(__file__).resolve().parent.parent
+        index_path = Path(os.getenv("RAG_INDEX_PATH", root / "rag" / ".index"))
+        api_key = (
+            os.getenv("LLM_API_KEY")
+            or os.getenv("MOONSHOT_API_KEY")
+            or os.getenv("OPENAI_API_KEY")
+        )
+        openai_direct = (
+            not os.getenv("LLM_API_KEY")
+            and not os.getenv("MOONSHOT_API_KEY")
+            and bool(os.getenv("OPENAI_API_KEY"))
+        )
+        default_llm_url = (
+            "https://api.openai.com/v1" if openai_direct else "https://api.moonshot.ai/v1"
+        )
+        default_model = "gpt-4o-mini" if openai_direct else "kimi-k3.1-pro"
+        default_reasoning = None if openai_direct else "low"
+        reasoning_enabled_value = os.getenv("LLM_REASONING_ENABLED")
+        reasoning_enabled = (
+            None
+            if reasoning_enabled_value is None or not reasoning_enabled_value.strip()
+            else reasoning_enabled_value.lower() in {"1", "true", "yes", "on"}
+        )
+        temperature_value = os.getenv("LLM_TEMPERATURE", "0")
+        temperature = float(temperature_value) if temperature_value.strip() else None
         service = ApplicationService(
             vehicles=JsonVehicleRepository(root / "data" / "vehicles.json"),
             ml=HttpMLAdapter(os.getenv("MOCK_ML_URL", "http://127.0.0.1:8001")),
-            retrieval=MockRetrievalService(),
-            agent=MockAgentService(),
+            retrieval=IndexedRAGAdapter(index_path),
+            agent=HttpAgentService(
+                base_url=os.getenv("LLM_BASE_URL", default_llm_url),
+                api_key=api_key,
+                model=os.getenv("LLM_MODEL", default_model),
+                timeout=float(os.getenv("LLM_TIMEOUT", "60")),
+                reasoning_effort=os.getenv("LLM_REASONING_EFFORT", default_reasoning)
+                or None,
+                reasoning_enabled=reasoning_enabled,
+                max_completion_tokens=int(os.getenv("LLM_MAX_COMPLETION_TOKENS", "4000")),
+                temperature=temperature,
+            ),
             tickets=HttpTicketGateway(
                 os.getenv("MOCK_TOIR_URL", "http://127.0.0.1:8002")
             ),
         )
-    app = FastAPI(title="Цифровой механик", version="g1-mock")
+    app = FastAPI(title="Цифровой механик", version="g2-real-rag")
     app.state.service = service
 
     @app.exception_handler(AppError)
@@ -136,6 +175,17 @@ def create_app(service: ApplicationService | None = None) -> FastAPI:
         conversation_id: str, payload: CreateDraftRequest
     ) -> DraftResponse:
         return await service.create_draft(conversation_id, payload.expected_revision)
+
+    @app.post(
+        "/api/conversations/{conversation_id}/ticket-drafts/{draft_id}/urgency",
+        response_model=DraftResponse,
+    )
+    async def update_urgency(
+        conversation_id: str, draft_id: str, payload: UpdateUrgencyRequest
+    ) -> DraftResponse:
+        return await service.update_urgency(
+            conversation_id, draft_id, payload.urgency, payload.expected_revision
+        )
 
     @app.post(
         "/api/conversations/{conversation_id}/ticket-drafts/{draft_id}/submit",

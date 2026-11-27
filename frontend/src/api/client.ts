@@ -5,6 +5,7 @@ import type {
   MessageResponse,
   SessionSnapshot,
   SubmitResponse,
+  Urgency,
   Vehicle,
 } from './types';
 
@@ -98,6 +99,18 @@ export class BackendApi implements ConversationApi {
     return post(`/conversations/${encodeURIComponent(conversationId)}/ticket-drafts`, {
       expected_revision: expectedRevision,
     });
+  }
+
+  updateUrgency(
+    conversationId: string,
+    draftId: string,
+    urgency: Urgency,
+    expectedRevision: number,
+  ): Promise<DraftResponse> {
+    return post(
+      `/conversations/${encodeURIComponent(conversationId)}/ticket-drafts/${encodeURIComponent(draftId)}/urgency`,
+      { urgency, expected_revision: expectedRevision },
+    );
   }
 
   submitDraft(

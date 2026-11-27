@@ -79,4 +79,40 @@ describe('MockApi', () => {
     expect(fresh.ticket_number).toBeNull();
     expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(1);
   });
+
+  it('изменяет только приоритет с новой revision и новым подтверждением', async () => {
+    const api = new MockApi({ delay: 0 });
+    const ready = await readySession(api);
+    const drafted = await api.createDraft(ready.conversation_id, ready.revision);
+    const updated = await api.updateUrgency(
+      ready.conversation_id,
+      drafted.draft.draft_id,
+      'low',
+      drafted.session.revision,
+    );
+
+    expect(updated.session.revision).toBe(3);
+    expect(updated.draft).toMatchObject({
+      proposed_urgency: 'high',
+      urgency: 'low',
+      urgency_overridden: true,
+      operations: drafted.draft.operations,
+      references: drafted.draft.references,
+      conclusion: drafted.draft.conclusion,
+    });
+    await expect(
+      api.submitDraft(ready.conversation_id, drafted.draft.draft_id, 2, true),
+    ).rejects.toMatchObject({ code: 'STALE_SESSION' });
+    const submitted = await api.submitDraft(
+      ready.conversation_id,
+      drafted.draft.draft_id,
+      updated.session.revision,
+      true,
+    );
+    expect(submitted.session.active_draft?.urgency).toBe('low');
+    expect(api.calls.find((call) => call.path.endsWith('/urgency'))?.body).toEqual({
+      urgency: 'low',
+      expected_revision: 2,
+    });
+  });
 });

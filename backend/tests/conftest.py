@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from agent.service import MockAgentService
 from backend.adapters import (
     InMemoryVehicleRepository,
+    VehicleRepository,
     MockMLAdapter,
     MockRetrievalService,
     MockTicketGateway,
@@ -35,6 +36,7 @@ def build_harness(
     agent: MockAgentService | None = None,
     tickets: MockTicketGateway | None = None,
     ml: MockMLAdapter | None = None,
+    vehicles: VehicleRepository | None = None,
 ) -> Harness:
     if diagnostics is None:
         diagnostics = (
@@ -48,14 +50,14 @@ def build_harness(
                 description="Признаков неисправности нет",
             ),
             make_diagnostic("S-BAD", signal_quality="bad"),
-            make_diagnostic("S-LOW", confidence=0.59, signal_quality="warning"),
+            make_diagnostic("S-LOW", confidence=0.49, signal_quality="warning"),
         )
     ml = ml or MockMLAdapter(diagnostics)
     retrieval = retrieval or MockRetrievalService()
     agent = agent or MockAgentService()
     tickets = tickets or MockTicketGateway()
     service = ApplicationService(
-        vehicles=InMemoryVehicleRepository((make_vehicle(),)),
+        vehicles=vehicles or InMemoryVehicleRepository((make_vehicle(),)),
         ml=ml,
         retrieval=retrieval,
         agent=agent,

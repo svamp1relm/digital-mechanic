@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from agent.models import (
     AgentResult,
+    ApplicabilityAssessment,
     EvidenceItem,
     RetrievalHit,
     RetrievalResponse,
@@ -70,7 +71,7 @@ def default_diagnostics() -> tuple[Diagnostic, ...]:
         make_diagnostic(BAD_CHECK, signal_quality="bad"),
         make_diagnostic(
             LOW_CONFIDENCE_CHECK,
-            confidence=0.59,
+            confidence=0.49,
             signal_quality="warning",
         ),
         make_diagnostic(MISSING_EVIDENCE_CHECK),
@@ -121,6 +122,14 @@ def make_applicable_result(hit: RetrievalHit) -> AgentResult:
         outcome="answer",
         verdict="applicable",
         answer="Отклонение подтверждено, применимая процедура найдена.",
+        applicability=ApplicabilityAssessment(
+            node="Топливная аппаратура",
+            symptom="Отклонение топливоподачи",
+            action=procedure,
+            engine_model=hit.engine_models[0],
+            direct_procedure=True,
+            sources=(source,),
+        ),
         conclusion=conclusion,
         procedure=procedure,
         works=(work,),

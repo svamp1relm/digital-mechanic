@@ -11,6 +11,7 @@ import type {
   SourceRef,
   SubmitResponse,
   TicketDraftView,
+  Urgency,
   Vehicle,
 } from './types';
 
@@ -113,7 +114,7 @@ function resultForCheck(sessionId: string, vehicle: Vehicle): Pick<
     return {
       state: 'RETRY_REQUIRED',
       diagnostic: {
-        status: 'recording_error',
+        status: 'check_failed',
         anomaly_type: null,
         anomaly_title: null,
         anomaly_score: null,
@@ -136,12 +137,12 @@ function resultForCheck(sessionId: string, vehicle: Vehicle): Pick<
         ...baseDiagnostic(),
         anomaly_score: 0.68,
         confidence: 0.42,
-        signal_quality: 'noisy',
+        signal_quality: 'warning',
         description: 'Есть признаки шума ГРМ, но уровень помех не позволяет надёжно подтвердить отклонение.',
       },
       explanation: 'Отклонение не подтверждено с достаточной уверенностью. Проведите повторную акустическую проверку в менее шумных условиях.',
       sources: [],
-      decision_reasons: ['Уверенность 42% ниже принятого порога; заявка не допускается.'],
+      decision_reasons: ['Уверенность 42% ниже порога кандидата 50%; заявка не допускается.'],
       can_create_draft: false,
     };
   }
@@ -182,7 +183,9 @@ function makeDraft(session: SessionSnapshot): TicketDraftView {
     anomaly_type: diagnostic.anomaly_type ?? 'F06',
     anomaly_title: diagnostic.anomaly_title ?? 'Повышенный шум привода ГРМ',
     conclusion: 'По результатам акустической проверки выявлен повышенный шум привода ГРМ. Требуется проверка натяжения цепи, успокоителя и клапанных зазоров по руководству.',
+    proposed_urgency: 'high',
     urgency: 'high',
+    urgency_overridden: false,
     urgency_reason: 'Высокий приоритет: выраженное отклонение и риск дальнейшего повреждения привода ГРМ.',
     operations: [
       'Проверить натяжение цепи и состояние натяжителя.',
@@ -280,6 +283,7 @@ export class MockApi implements ConversationApi {
       explanation: null,
       sources: [],
       decision_reasons: [],
+      warnings: [],
       can_create_draft: false,
       active_draft: null,
       ticket_number: null,
@@ -325,6 +329,9 @@ export class MockApi implements ConversationApi {
       session_id: sessionId,
       ...next,
       revision: current.revision + 1,
+      warnings: next.state === 'EVIDENCE_READY'
+        ? ['Score — лексическое покрытие [0, 1], а не confidence; порог 0.50 только отбирает кандидатов.']
+        : [],
       active_draft: null,
       ticket_number: null,
     };
@@ -375,6 +382,37 @@ export class MockApi implements ConversationApi {
       state: 'DRAFT_READY',
       revision: draft.revision,
       can_create_draft: false,
+      active_draft: draft,
+    };
+    this.sessions.set(conversationId, updated);
+    return { draft: clone(draft), session: clone(updated) };
+  }
+
+  async updateUrgency(
+    conversationId: string,
+    draftId: string,
+    urgency: Urgency,
+    expectedRevision: number,
+  ): Promise<DraftResponse> {
+    this.record('POST', `/conversations/${conversationId}/ticket-drafts/${draftId}/urgency`, {
+      urgency,
+      expected_revision: expectedRevision,
+    });
+    await this.wait();
+    const current = this.session(conversationId);
+    this.assertRevision(current, expectedRevision);
+    if (current.state !== 'DRAFT_READY' || current.active_draft?.draft_id !== draftId) {
+      throw new ApiError('INVALID_STATE', 'Приоритет можно изменить только у актуального проекта.', 409);
+    }
+    const draft: TicketDraftView = {
+      ...current.active_draft,
+      urgency,
+      urgency_overridden: urgency !== current.active_draft.proposed_urgency,
+      revision: current.revision + 1,
+    };
+    const updated: SessionSnapshot = {
+      ...current,
+      revision: draft.revision,
       active_draft: draft,
     };
     this.sessions.set(conversationId, updated);

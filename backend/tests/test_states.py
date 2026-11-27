@@ -49,9 +49,9 @@ def test_terminal_diagnostic_states(diagnostic, expected_state, retrieval_calls)
 @pytest.mark.parametrize(
     ("confidence", "expected_state", "retrieval_calls"),
     [
-        (0.59, "ANOMALY_UNCONFIRMED", 0),
-        (0.6, "EVIDENCE_READY", 1),
-        (0.61, "EVIDENCE_READY", 1),
+        (0.49, "ANOMALY_UNCONFIRMED", 0),
+        (0.5, "EVIDENCE_READY", 3),
+        (0.51, "EVIDENCE_READY", 3),
     ],
 )
 def test_confidence_threshold_boundaries(confidence, expected_state, retrieval_calls):
@@ -75,6 +75,11 @@ def test_no_candidates_exhausts_fixed_filtered_attempts():
         assert snapshot["can_create_draft"] is False
         assert "fixed_search_attempts_exhausted" in snapshot["decision_reasons"]
         assert len(harness.retrieval.requests) == 3
+        assert [request.query for request in harness.retrieval.requests] == [
+            "Дизельная топливоподача",
+            "Дизельная топливоподача Резкий стук и дымный выхлоп",
+            "F08 Дизельная топливоподача топливная аппаратура форсунки топливный насос впрыск",
+        ]
         assert all(
             request.engine_model == "ЯМЗ-236М2"
             for request in harness.retrieval.requests
@@ -88,6 +93,33 @@ def test_no_candidates_exhausts_fixed_filtered_attempts():
         assert response.status_code == 409
         assert response.json()["error"]["code"] == "INVALID_STATE"
         assert harness.tickets.submissions == []
+
+
+def test_signal_warning_is_explicit_when_confidence_passes():
+    harness = build_harness(
+        diagnostics=(make_diagnostic(confidence=0.5, signal_quality="warning"),)
+    )
+    with harness.client() as client:
+        conversation_id = create_conversation(client)["conversation_id"]
+        snapshot = diagnose(client, conversation_id)
+        assert snapshot["state"] == "EVIDENCE_READY"
+        assert "помех" in snapshot["explanation"]
+        assert "warning" in snapshot["explanation"]
+        assert "0.50" in snapshot["explanation"]
+        assert "signal_warning_review_required" in snapshot["decision_reasons"]
+
+
+def test_signal_warning_is_explicit_when_evidence_is_missing():
+    harness = build_harness(
+        diagnostics=(make_diagnostic(confidence=0.5, signal_quality="warning"),),
+        retrieval=MockRetrievalService(hits=()),
+    )
+    with harness.client() as client:
+        conversation_id = create_conversation(client)["conversation_id"]
+        snapshot = diagnose(client, conversation_id)
+        assert snapshot["state"] == "EVIDENCE_MISSING"
+        assert "warning" in snapshot["explanation"]
+        assert "Применимая инструкция не найдена" in snapshot["explanation"]
 
 
 def test_stale_draft_and_submit_never_reach_toir(harness):
@@ -148,3 +180,26 @@ def test_changed_index_invalidates_saved_draft_before_submit(harness):
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "EVIDENCE_INVALID"
         assert harness.tickets.submissions == []
+
+
+@pytest.mark.parametrize(
+    ("code", "score", "expected", "adjusted"),
+    [
+        ("F02", 0.20, "high", False),
+        ("F08", 0.84, "medium", False),
+        ("F08", 0.85, "high", True),
+        ("F11", 0.84, "low", False),
+        ("F11", 0.90, "medium", True),
+        ("F10", 0.01, "high", False),
+    ],
+)
+def test_urgency_uses_f_code_and_limited_score_increase(code, score, expected, adjusted):
+    from backend.policy import DiagnosticPolicy
+
+    urgency, reason = DiagnosticPolicy().urgency(
+        make_diagnostic(anomaly_type=code, anomaly_score=score)
+    )
+
+    assert urgency == expected
+    assert f"raise_one_step_at_0.85={str(adjusted).lower()}" in reason
+    assert "Это рекомендация, а не запрет эксплуатации" in reason

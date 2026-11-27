@@ -6,6 +6,7 @@ import type {
   ConversationApi,
   MockFault,
   SessionSnapshot,
+  Urgency,
   Vehicle,
 } from './api/types';
 import { ChatPanel } from './components/ChatPanel';
@@ -16,10 +17,11 @@ import { StateNotice } from './components/StateNotice';
 import { createApi } from './config';
 import { resolveIntent } from './domain/intents';
 import type { Intent, IntentEvidence } from './domain/intents';
+import { buildChatSuggestion } from './domain/suggestions';
 
 const storageKey = 'digital-mechanic.conversation-id';
 
-type Operation = 'restore' | 'conversation' | 'diagnostic' | 'chat' | 'draft' | 'submit' | null;
+type Operation = 'restore' | 'conversation' | 'diagnostic' | 'chat' | 'draft' | 'urgency' | 'submit' | null;
 type Notice = { tone: 'info' | 'warning' | 'success'; text: string } | null;
 
 const faultOptions: { value: MockFault; label: string }[] = [
@@ -75,6 +77,7 @@ export default function App({ api: providedApi }: AppProps) {
     session && selectedCheckId && session.session_id === selectedCheckId && session.diagnostic,
   );
   const visibleSession = hasLoadedSelectedCheck ? session : null;
+  const chatSuggestion = buildChatSuggestion(visibleSession);
   const evidence: IntentEvidence = {
     checkSelected: Boolean(selectedCheck && session),
     diagnosticAvailable: Boolean(visibleSession?.diagnostic),
@@ -98,40 +101,42 @@ export default function App({ api: providedApi }: AppProps) {
     let active = true;
     async function initialize() {
       setLoadingVehicles(true);
-      try {
-        const items = await api.listVehicles();
-        if (!active) return;
-        setVehicles(items);
-        const savedId = localStorage.getItem(storageKey);
-        if (savedId) {
-          operationRef.current = 'restore';
-          setOperation('restore');
-          try {
-            const restored = await api.getConversation(savedId);
-            if (!active) return;
-            setSession(restored);
-            setSelectedVehicleId(restored.vehicle.vehicle_id);
-            setSelectedCheckId(restored.session_id ?? '');
-            setNotice({ tone: 'info', text: 'Состояние диалога восстановлено с backend. История чата в snapshot не входит.' });
-          } catch (restoreError) {
-            if (!active) return;
-            const normalized = asApiError(restoreError);
-            if (normalized.code === 'SESSION_NOT_FOUND') {
-              localStorage.removeItem(storageKey);
-              setNotice({ tone: 'warning', text: normalized.message });
-            } else {
-              setError(normalized);
-            }
-          } finally {
-            operationRef.current = null;
-            if (active) setOperation(null);
-          }
-        }
-      } catch (loadError) {
-        if (active) setError(asApiError(loadError));
-      } finally {
-        if (active) setLoadingVehicles(false);
+      const savedId = localStorage.getItem(storageKey);
+      if (savedId) {
+        operationRef.current = 'restore';
+        setOperation('restore');
       }
+      const [vehiclesResult, snapshotResult] = await Promise.allSettled([
+        api.listVehicles(),
+        savedId ? api.getConversation(savedId) : Promise.resolve(null),
+      ]);
+      if (!active) return;
+
+      if (vehiclesResult.status === 'fulfilled') {
+        setVehicles(vehiclesResult.value);
+      } else {
+        setError(asApiError(vehiclesResult.reason));
+      }
+
+      if (snapshotResult.status === 'fulfilled' && snapshotResult.value) {
+        const restored = snapshotResult.value;
+        setSession(restored);
+        setSelectedVehicleId(restored.vehicle.vehicle_id);
+        setSelectedCheckId(restored.session_id ?? '');
+        setNotice({ tone: 'info', text: 'Состояние диалога восстановлено с backend. История чата в snapshot не входит.' });
+      } else if (snapshotResult.status === 'rejected') {
+        const normalized = asApiError(snapshotResult.reason);
+        if (normalized.code === 'SESSION_NOT_FOUND') {
+          localStorage.removeItem(storageKey);
+          setNotice({ tone: 'warning', text: normalized.message });
+        } else {
+          setError(normalized);
+        }
+      }
+
+      operationRef.current = null;
+      setOperation(null);
+      setLoadingVehicles(false);
     }
     void initialize();
     return () => { active = false; };
@@ -178,6 +183,7 @@ export default function App({ api: providedApi }: AppProps) {
     try {
       const fresh = await api.getConversation(session.conversation_id);
       applySession(fresh);
+      setMessages([]);
       setNotice({ tone: 'warning', text: message });
       return fresh;
     } catch (recoveryError) {
@@ -241,8 +247,9 @@ export default function App({ api: providedApi }: AppProps) {
     }
   }
 
-  async function sendMessage() {
-    const text = question.trim();
+  async function sendMessage(questionOverride?: string) {
+    const text = (questionOverride ?? question).trim();
+    if (questionOverride) setQuestion(text);
     if (!session || !visibleSession || !text || !beginOperation('chat')) return;
     const resolution = resolveIntent({ intent: 'answer_question', state: visibleSession.state, evidence });
     if (!resolution.allowed) {
@@ -304,6 +311,34 @@ export default function App({ api: providedApi }: AppProps) {
     }
   }
 
+  async function changeUrgency(urgency: Urgency) {
+    const draft = visibleSession?.active_draft;
+    if (!visibleSession || !draft || draft.urgency === urgency || !beginOperation('urgency')) return;
+    try {
+      const response = await api.updateUrgency(
+        visibleSession.conversation_id,
+        draft.draft_id,
+        urgency,
+        visibleSession.revision,
+      );
+      applySession(response.session);
+      setConfirmed(false);
+      setConfirmOpen(false);
+      setNotice({ tone: 'warning', text: 'Приоритет изменён, revision обновлена. Проверьте проект и подтвердите его заново.' });
+    } catch (requestError) {
+      const normalized = asApiError(requestError);
+      if (normalized.code === 'STALE_SESSION') {
+        await recoverSnapshot('Проект изменился. Актуальное состояние загружено; изменение приоритета не повторялось автоматически.');
+      } else if (normalized.code === 'SESSION_NOT_FOUND') {
+        resetLostSession(normalized.message);
+      } else {
+        setError(normalized);
+      }
+    } finally {
+      endOperation();
+    }
+  }
+
   async function submitDraft() {
     const draft = visibleSession?.active_draft;
     if (!visibleSession || !draft || !beginOperation('submit')) return;
@@ -359,9 +394,10 @@ export default function App({ api: providedApi }: AppProps) {
     try {
       const fresh = await api.getConversation(session.conversation_id);
       applySession(fresh);
+      setMessages([]);
       setConfirmed(false);
       setConfirmOpen(false);
-      setNotice({ tone: 'info', text: 'Актуальный snapshot получен. Подтверждение, если оно было показано, снято.' });
+      setNotice({ tone: 'info', text: 'Актуальный snapshot получен. Локальная история чата очищена; подтверждение, если оно было показано, снято.' });
     } catch (requestError) {
       const normalized = asApiError(requestError);
       if (normalized.code === 'SESSION_NOT_FOUND') resetLostSession(normalized.message);
@@ -396,6 +432,7 @@ export default function App({ api: providedApi }: AppProps) {
       diagnostic: 'Получаю диагностику и проверяю руководства…',
       chat: 'Ищу ответ по выбранному двигателю…',
       draft: 'Создаю проект из проверенных данных…',
+      urgency: 'Сохраняю выбор приоритета…',
       submit: 'Отправляю заявку один раз…',
     };
     return operation ? labels[operation] : null;
@@ -410,7 +447,7 @@ export default function App({ api: providedApi }: AppProps) {
           <div><strong>Цифровой механик</strong><span>Диагностика с доказательствами</span></div>
         </div>
         <div className="header-meta">
-          <span className="environment-badge">{api instanceof MockApi ? 'G1 · Мок API' : 'Backend API'}</span>
+          <span className="environment-badge">{api instanceof MockApi ? 'G2 · Мок API' : 'G2 · Backend API'}</span>
           {api instanceof MockApi ? (
             <details className="mock-lab">
               <summary>Мок-сценарии</summary>
@@ -420,7 +457,6 @@ export default function App({ api: providedApi }: AppProps) {
                   {faultOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
                 </select>
                 <p>Выбор результата: первая проверка — готова, затем норма, плохая запись, низкая уверенность и нет инструкции.</p>
-                <button className="button button-ghost" type="button" onClick={refreshSnapshot} disabled={!session || busy}>Получить snapshot</button>
               </div>
             </details>
           ) : null}
@@ -457,8 +493,9 @@ export default function App({ api: providedApi }: AppProps) {
 
             {selectedVehicle ? (
               <dl className="vehicle-facts">
-                <div><dt>Модель</dt><dd>{selectedVehicle.model}</dd></div>
+                <div><dt>Модель</dt><dd>{selectedVehicle.model ?? 'Нет данных'}</dd></div>
                 <div><dt>Двигатель</dt><dd>{selectedVehicle.engine_model}</dd></div>
+                {selectedVehicle.fuel ? <div><dt>Топливо</dt><dd>{selectedVehicle.fuel}</dd></div> : null}
               </dl>
             ) : null}
 
@@ -494,6 +531,9 @@ export default function App({ api: providedApi }: AppProps) {
                 <span>Состояние сессии</span>
                 <code>{session.conversation_id}</code>
                 <span>revision {session.revision}</span>
+                <button className="button button-ghost snapshot-button" type="button" onClick={() => void refreshSnapshot()} disabled={busy}>
+                  {operation === 'restore' ? 'Восстанавливаю…' : 'Получить snapshot'}
+                </button>
               </div>
             ) : null}
           </section>
@@ -534,7 +574,7 @@ export default function App({ api: providedApi }: AppProps) {
           ) : (
             <>
               <section className="context-heading">
-                <div><span className="eyebrow">{session.vehicle.model} · {session.vehicle.engine_model}</span><h1>{session.vehicle.label}</h1></div>
+                <div><span className="eyebrow">{session.vehicle.model ?? 'Нет данных'} · {session.vehicle.engine_model}</span><h1>{session.vehicle.label}</h1></div>
                 {selectedCheck ? <code>{selectedCheck.session_id}</code> : <span className="muted">Проверка не выбрана</span>}
               </section>
 
@@ -546,7 +586,7 @@ export default function App({ api: providedApi }: AppProps) {
 
               {visibleSession && canPrepare ? (
                 <section className="create-draft-cta panel">
-                  <div><span className="eyebrow">EVIDENCE_READY · допуск подтверждён сервером</span><h2>Следующий шаг — неизменяемый проект</h2><p>Создание не означает отправку. До вашего отдельного подтверждения ТОиР не вызывается.</p></div>
+                  <div><span className="eyebrow">EVIDENCE_READY · допуск подтверждён сервером</span><h2>Следующий шаг — проект с проверенными данными</h2><p>Создание не означает отправку. До вашего отдельного подтверждения ТОиР не вызывается.</p></div>
                   <button className="button button-primary" type="button" onClick={() => void createDraft()} disabled={busy}>{operation === 'draft' ? 'Создаю проект…' : 'Создать проект заявки'}</button>
                 </section>
               ) : null}
@@ -555,6 +595,7 @@ export default function App({ api: providedApi }: AppProps) {
                 <DraftCard
                   session={visibleSession}
                   busy={busy}
+                  onUrgencyChange={(urgency) => void changeUrgency(urgency)}
                   onConfirm={() => {
                     setConfirmed(false);
                     setConfirmOpen(true);
@@ -570,8 +611,10 @@ export default function App({ api: providedApi }: AppProps) {
               <ChatPanel
                 messages={messages}
                 value={question}
+                suggestion={chatSuggestion}
                 onChange={setQuestion}
                 onSubmit={() => void sendMessage()}
+                onSuggest={(suggestedQuestion) => void sendMessage(suggestedQuestion)}
                 disabled={!canChat || busy}
                 busy={operation === 'chat'}
               />

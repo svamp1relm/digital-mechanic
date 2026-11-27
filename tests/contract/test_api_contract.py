@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 MODEL_FIELDS = {
     "CheckRef": {"session_id", "checked_at"},
-    "Vehicle": {"vehicle_id", "label", "model", "engine_model", "checks"},
+    "Vehicle": {"vehicle_id", "label", "model", "engine_model", "fuel", "checks"},
     "DiagnosticView": {
         "status",
         "anomaly_type",
@@ -25,7 +25,9 @@ MODEL_FIELDS = {
         "anomaly_type",
         "anomaly_title",
         "conclusion",
+        "proposed_urgency",
         "urgency",
+        "urgency_overridden",
         "urgency_reason",
         "operations",
         "spare_parts",
@@ -41,6 +43,7 @@ MODEL_FIELDS = {
         "explanation",
         "sources",
         "decision_reasons",
+        "warnings",
         "can_create_draft",
         "active_draft",
         "ticket_number",
@@ -55,6 +58,7 @@ REQUEST_SCHEMAS = {
     "DiagnosticRequest": {"session_id", "expected_revision"},
     "MessageRequest": {"text", "expected_revision"},
     "CreateDraftRequest": {"expected_revision"},
+    "UpdateUrgencyRequest": {"urgency", "expected_revision"},
     "SubmitRequest": {"revision", "confirmed"},
 }
 
@@ -68,6 +72,9 @@ def test_openapi_exposes_all_g1_operations(harness):
         "/api/conversations/{conversation_id}/diagnostics": {"post"},
         "/api/conversations/{conversation_id}/messages": {"post"},
         "/api/conversations/{conversation_id}/ticket-drafts": {"post"},
+        "/api/conversations/{conversation_id}/ticket-drafts/{draft_id}/urgency": {
+            "post"
+        },
         "/api/conversations/{conversation_id}/ticket-drafts/{draft_id}/submit": {
             "post"
         },

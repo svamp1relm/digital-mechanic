@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .models import RetrievalResponse, SourceRef, normalize_quote
-from .service import MockRAGService
+from .service import IndexedRAGService, MockRAGService
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +28,7 @@ class SourceValidationResult:
 
 
 class SourceValidator:
-    def __init__(self, service: MockRAGService) -> None:
+    def __init__(self, service: MockRAGService | IndexedRAGService) -> None:
         self._service = service
 
     def validate(
@@ -63,7 +63,7 @@ class SourceValidator:
         if chunk is None:
             issues.append(
                 SourceIssue(
-                    "UNKNOWN_CHUNK", "chunk_id is absent from the active mock build"
+                    "UNKNOWN_CHUNK", "chunk_id is absent from the active index build"
                 )
             )
             return SourceValidationResult(False, False, tuple(issues))

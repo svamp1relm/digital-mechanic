@@ -153,7 +153,7 @@ async def test_evidence_ready_draft_chat_submit_mock_path(harness):
         ),
         (make_diagnostic(BAD_CHECK, signal_quality="bad"), "RETRY_REQUIRED", 0, True),
         (
-            make_diagnostic(LOW_CONFIDENCE_CHECK, confidence=0.59),
+            make_diagnostic(LOW_CONFIDENCE_CHECK, confidence=0.49),
             "ANOMALY_UNCONFIRMED",
             0,
             True,

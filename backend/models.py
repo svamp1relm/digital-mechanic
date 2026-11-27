@@ -20,6 +20,7 @@ class Vehicle(ApiModel):
     label: str = Field(min_length=1)
     model: str | None
     engine_model: str = Field(min_length=1)
+    fuel: Literal["дизель", "бензин"] | None = None
     checks: tuple[CheckRef, ...]
 
 
@@ -53,7 +54,9 @@ class TicketDraftView(ApiModel):
     anomaly_type: str = Field(pattern=r"^F(0[1-9]|1[0-4])$")
     anomaly_title: str = Field(min_length=1)
     conclusion: str = Field(min_length=1)
+    proposed_urgency: Literal["low", "medium", "high"]
     urgency: Literal["low", "medium", "high"]
+    urgency_overridden: bool
     urgency_reason: str = Field(min_length=1)
     operations: tuple[str, ...] = Field(min_length=1)
     spare_parts: tuple[str, ...]
@@ -79,6 +82,7 @@ class SessionSnapshot(ApiModel):
     explanation: str | None
     sources: tuple[SourceRef, ...]
     decision_reasons: tuple[str, ...]
+    warnings: tuple[str, ...] = ()
     can_create_draft: bool
     active_draft: TicketDraftView | None
     ticket_number: str | None
@@ -107,6 +111,11 @@ class MessageRequest(ApiModel):
 
 
 class CreateDraftRequest(ApiModel):
+    expected_revision: int = Field(ge=0)
+
+
+class UpdateUrgencyRequest(ApiModel):
+    urgency: Literal["low", "medium", "high"]
     expected_revision: int = Field(ge=0)
 
 

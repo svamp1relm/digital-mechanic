@@ -32,6 +32,7 @@ class RetrievalService(Protocol):
         vehicle_id: str,
         session_id: str | None,
         limit: int = 5,
+        after: int = 1,
     ) -> RetrievalResponse: ...
 
 
@@ -64,6 +65,7 @@ class JsonVehicleRepository:
                     ),
                     model=item["model"],
                     engine_model=item["engine_model"],
+                    fuel=item.get("fuel"),
                     checks=tuple(
                         CheckRef(
                             session_id=check["session_id"],
@@ -161,6 +163,7 @@ class MockRetrievalService:
         vehicle_id: str,
         session_id: str | None,
         limit: int = 5,
+        after: int = 1,
     ) -> RetrievalResponse:
         self.requests.append(
             RecordedRetrievalRequest(query, engine_model, vehicle_id, session_id, limit)

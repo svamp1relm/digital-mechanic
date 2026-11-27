@@ -1,7 +1,8 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { ApiError } from './api/errors';
 import { MockApi } from './api/mock';
 import type { SessionSnapshot } from './api/types';
 
@@ -33,10 +34,12 @@ async function confirmAndSubmit(user: ReturnType<typeof userEvent.setup>) {
   await user.click(within(dialog).getByRole('button', { name: 'Подтвердить и отправить' }));
 }
 
-describe('G1: обязательный путь', () => {
+describe('G2: обязательный путь', () => {
   it('проходит диагностику → draft → чат → подтверждение → номер', async () => {
     const api = new MockApi({ delay: 0 });
     const user = await draftScreen(api);
+    expect(screen.getByText('Предупреждения поиска по руководствам.')).toBeInTheDocument();
+    expect(screen.getByText(/Score — лексическое покрытие/)).toBeInTheDocument();
 
     await user.type(screen.getByLabelText('Ваш вопрос'), 'Что проверить перед снятием натяжителя?');
     await user.click(screen.getByRole('button', { name: 'Спросить' }));
@@ -61,6 +64,27 @@ describe('G1: обязательный путь', () => {
     });
   });
 
+  it('позволяет изменить приоритет и требует подтверждение новой revision', async () => {
+    const api = new MockApi({ delay: 0 });
+    const user = await draftScreen(api);
+
+    await user.selectOptions(screen.getByLabelText('Итоговый приоритет по решению механика'), 'low');
+    await screen.findByText('Приоритет изменён механиком; требуется новое подтверждение.');
+    expect(screen.getByText('Предложение агента: высокий.')).toBeInTheDocument();
+    await confirmAndSubmit(user);
+    await screen.findByText('TOIR-2026-0042');
+
+    expect(api.calls.find((call) => call.path.endsWith('/urgency'))?.body).toEqual({
+      urgency: 'low',
+      expected_revision: 2,
+    });
+    expect(api.calls.find((call) => call.path.endsWith('/submit'))?.body).toEqual({
+      revision: 3,
+      confirmed: true,
+    });
+    expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(1);
+  });
+
   it('показывает собственные document/page/quote проекта и не отправляет его содержимое', async () => {
     const api = new MockApi({ delay: 0 });
     await draftScreen(api);
@@ -68,9 +92,22 @@ describe('G1: обязательный путь', () => {
     expect(within(draft).getAllByText('Страница 117 PDF')).toHaveLength(1);
     expect(within(draft).getByText(/Посторонний шум в области привода ГРМ/)).toBeInTheDocument();
   });
+
+  it('отправляет контекстную подсказку одним нажатием', async () => {
+    const api = new MockApi({ delay: 0 });
+    const user = await selectCheck(api);
+    const question = 'Как проверить сцепление и его привод при шуме по руководству ЗМЗ-409?';
+
+    await user.click(screen.getByRole('button', { name: `Спросить: ${question}` }));
+    await screen.findByText(/Это отдельный поиск по вашему вопросу/);
+
+    const calls = api.calls.filter((call) => call.path.endsWith('/messages'));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toMatchObject({ text: question, expected_revision: 1 });
+  });
 });
 
-describe('G1: безопасный submit', () => {
+describe('G2: безопасный submit', () => {
   it('блокирует повторный submit при двойном клике', async () => {
     const api = new MockApi({ delay: 20 });
     const user = await draftScreen(api);
@@ -132,10 +169,10 @@ describe('G1: безопасный submit', () => {
   });
 });
 
-describe('G1: ошибки и негативные состояния', () => {
+describe('G2: ошибки и негативные состояния', () => {
   it.each([
     ['uaz452-normal', 'Акустическая картина в норме'],
-    ['uaz452-retry', 'Результат нельзя использовать'],
+    ['uaz452-retry', 'Запись непригодна для проверки'],
     ['uaz452-unconfirmed', 'Отклонение не подтверждено'],
     ['uaz452-missing', 'Применимая инструкция не найдена'],
   ])('показывает %s без доступного draft', async (checkId, title) => {
@@ -146,8 +183,14 @@ describe('G1: ошибки и негативные состояния', () => {
     expect(screen.queryByRole('button', { name: 'Проверить и подтвердить' })).not.toBeInTheDocument();
     expect(screen.queryByText('TOIR-2026-0042')).not.toBeInTheDocument();
     if (checkId === 'uaz452-retry') {
+      expect(screen.getByText('Ошибка записи')).toBeInTheDocument();
       expect(screen.getAllByText('Нет данных').length).toBeGreaterThanOrEqual(3);
-      expect(screen.getByText(/Повторное получение этого результата не создаёт новую запись/)).toBeInTheDocument();
+      expect(screen.getByText(/Звук неразборчив.*Выберите другую запись/)).toBeInTheDocument();
+    }
+    if (checkId === 'uaz452-unconfirmed') {
+      expect(screen.getByText('С помехами')).toBeInTheDocument();
+      expect(screen.getByText(/Получено: 42%; порог кандидата — 50%/)).toBeInTheDocument();
+      expect(screen.getByText(/42% ниже порога кандидата 50%/)).toBeInTheDocument();
     }
   });
 
@@ -162,6 +205,25 @@ describe('G1: ошибки и негативные состояния', () => {
     expect(within(answerCard).queryByText(/Страница \d+ PDF/)).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Заявка на обслуживание' })).toBeInTheDocument();
     expect(api.calls.find((call) => call.path.endsWith('/messages'))?.body).toMatchObject({ expected_revision: 2 });
+  });
+
+  it('после stale chat восстанавливает snapshot без переноса старых сообщений и автоповтора', async () => {
+    const api = new MockApi({ delay: 0 });
+    const user = await selectCheck(api);
+    await screen.findByText('Можно подготовить проект заявки');
+    await user.type(screen.getByLabelText('Ваш вопрос'), 'Первый вопрос');
+    await user.click(screen.getByRole('button', { name: 'Спросить' }));
+    await screen.findByText(/Это отдельный поиск по вашему вопросу/);
+
+    api.setFault('stale-chat');
+    await user.type(screen.getByLabelText('Ваш вопрос'), 'Второй вопрос');
+    await user.click(screen.getByRole('button', { name: 'Спросить' }));
+    await screen.findByText(/Контекст обновлён/);
+
+    expect(screen.getByLabelText('Ваш вопрос')).toHaveValue('Второй вопрос');
+    expect(screen.queryByText(/Это отдельный поиск по вашему вопросу/)).not.toBeInTheDocument();
+    expect(api.calls.filter((call) => call.path.endsWith('/messages'))).toHaveLength(2);
+    expect(api.calls.at(-1)).toMatchObject({ method: 'GET', path: '/conversations/conversation-1' });
   });
 
   it('отличает технический retry диагностики от новой записи', async () => {
@@ -199,7 +261,7 @@ describe('G1: ошибки и негативные состояния', () => {
   });
 });
 
-describe('G1: восстановление', () => {
+describe('G2: восстановление', () => {
   it('восстанавливает сохранённый conversation_id через GET snapshot', async () => {
     const api = new MockApi({ delay: 0 });
     let restored: SessionSnapshot | null = null;
@@ -213,5 +275,46 @@ describe('G1: восстановление', () => {
     expect(api.calls.map((call) => call.path)).toEqual(['/vehicles', '/conversations/conversation-1']);
     expect(screen.getByLabelText('Машина')).toHaveValue('uaz-452-01');
     expect(screen.getByLabelText('Акустическая проверка')).toHaveValue('uaz452-normal');
+  });
+
+  it('восстанавливает snapshot, даже если список машин временно недоступен', async () => {
+    const api = new MockApi({ delay: 0 });
+    const created = await api.createConversation('uaz-452-01');
+    const restored = await api.runDiagnostic(created.conversation_id, 'uaz452-normal', 0);
+    localStorage.setItem('digital-mechanic.conversation-id', restored.conversation_id);
+    vi.spyOn(api, 'listVehicles').mockRejectedValue(new ApiError(
+      'DATA_UNAVAILABLE',
+      'Список машин временно недоступен.',
+      503,
+      true,
+    ));
+
+    render(<App api={api} />);
+    await screen.findByText('Акустическая картина в норме');
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Список машин временно недоступен.');
+    expect(screen.getByLabelText('Акустическая проверка')).toHaveValue('uaz452-normal');
+  });
+
+  it('восстанавливает номер только из сохранённого SUBMITTED snapshot без повторного submit', async () => {
+    const api = new MockApi({ delay: 0 });
+    const created = await api.createConversation('uaz-452-01');
+    const ready = await api.runDiagnostic(created.conversation_id, 'uaz452-ready', 0);
+    const drafted = await api.createDraft(created.conversation_id, ready.revision);
+    const submitted = await api.submitDraft(
+      created.conversation_id,
+      drafted.draft.draft_id,
+      drafted.session.revision,
+      true,
+    );
+    localStorage.setItem('digital-mechanic.conversation-id', created.conversation_id);
+    api.calls.length = 0;
+
+    render(<App api={api} />);
+    await screen.findByText(submitted.ticket_number);
+
+    expect(screen.getByText(/Состояние диалога восстановлено с backend/)).toBeInTheDocument();
+    expect(api.calls.map((call) => call.path)).toEqual(['/vehicles', '/conversations/conversation-1']);
+    expect(api.calls.some((call) => call.path.endsWith('/submit'))).toBe(false);
   });
 });

@@ -31,13 +31,32 @@ class TicketService:
             anomaly_type=diagnostic.anomaly_type,
             anomaly_title=diagnostic.anomaly_title,
             conclusion=result.conclusion,
+            proposed_urgency=urgency,
             urgency=urgency,
+            urgency_overridden=False,
             urgency_reason=urgency_reason,
             operations=result.works,
             spare_parts=result.parts,
             references=references,
         )
         return StoredDraft(view=view, evidence=evidence, created_at=created_at)
+
+    def update_urgency(
+        self, draft: StoredDraft, urgency: str, revision: int
+    ) -> StoredDraft:
+        view = draft.view.model_copy(
+            update={
+                "urgency": urgency,
+                "urgency_overridden": urgency != draft.view.proposed_urgency,
+                "revision": revision,
+            }
+        )
+        return StoredDraft(
+            view=view,
+            evidence=draft.evidence,
+            created_at=draft.created_at,
+            submit_outcome_unknown=draft.submit_outcome_unknown,
+        )
 
     def external_payload(self, draft: StoredDraft) -> dict[str, Any]:
         view = draft.view

@@ -56,6 +56,7 @@ class SessionRecord:
     explanation: str | None = None
     sources: tuple[SourceRef, ...] = ()
     decision_reasons: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
     verified_evidence: VerifiedEvidence | None = None
     active_draft: StoredDraft | None = None
     index_build_id: str | None = None
@@ -76,6 +77,7 @@ class SessionRecord:
             explanation=self.explanation,
             sources=self.sources,
             decision_reasons=self.decision_reasons,
+            warnings=self.warnings,
             can_create_draft=(
                 self.state == "EVIDENCE_READY" and self.verified_evidence is not None
             ),

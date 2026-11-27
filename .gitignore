@@ -12,3 +12,6 @@ data/
 source_materials/
 .tools/
 007_хакатон_ИИ.zip
+.env
+.env.*
+!.env.example

@@ -28,6 +28,7 @@
 | `label` | string | Отображаемое название/идентификатор машины |
 | `model` | string | Модель машины |
 | `engine_model` | string | Двигатель из карточки |
+| `fuel` | `дизель`/`бензин`/null | Топливо из карточки; null только для совместимости со старыми данными |
 | `checks` | `CheckRef[]` | Доступные проверки |
 
 `CheckRef`: `session_id`, `checked_at`. Сортировка и подписи фиксируются после получения
@@ -81,8 +82,9 @@ UI сохраняет `conversation_id`. При `SESSION_NOT_FOUND` после �
 | `revision` | integer | Версия состояния |
 | `diagnostic` | DiagnosticView/null | Нормализованные показатели |
 | `explanation` | string/null | Объяснение без скрытия неопределённости |
-| `sources` | SourceRef[] | Источники именно диагностического объяснения |
+| `sources` | SourceRef[] | Проверенные references диагностического объяснения; непустой для EVIDENCE_READY |
 | `decision_reasons` | string[] | Применённые правила и причина запрета |
+| `warnings` | string[] | Предупреждения retrieval/OCR и шкалы score; не диагноз и не probability |
 | `can_create_draft` | boolean | Производное серверного состояния |
 | `active_draft` | TicketDraftView/null | Актуальный проект |
 | `ticket_number` | string/null | Номер только текущей успешно отправленной проверки |
@@ -94,9 +96,10 @@ confidence при anomaly, используется `ANOMALY_UNCONFIRMED`. От�
 отключает поправку приоритета.
 
 `SourceRef` содержит обязательные `document` и `page`, а также `quote: string/null`.
-Для EvidenceItem и draft quote обязательна; для обычной ссылки в чате она может отсутствовать,
-но document/page всё равно проверяются по реальному hit. Служебный `chunk_id` может
-возвращаться для диагностики, но не редактируется клиентом.
+Для EvidenceItem и draft quote обязательна; для обычной ссылки в чате она может отсутствовать
+только при отсутствии технических нормативов в answer. Число и единица в chat или non-applicable
+answer требуют точной quote с этим значением. Document/page всё равно проверяются по реальному hit.
+Служебный `chunk_id` может возвращаться для диагностики, но не редактируется клиентом.
 
 ## 5. Чат
 
@@ -123,6 +126,9 @@ confidence при anomaly, используется `ANOMALY_UNCONFIRMED`. От�
 
 UI отображает у ответа только `sources` этого сообщения. `session.sources` относится к
 диагностике, а `TicketDraftView.references` — к проекту; наборы нельзя взаимозаменять.
+Для терминологических вопросов вроде «Что такое OCR?» backend может вернуть короткое общее
+пояснение без RAG и с пустым `sources`; текст явно помечается как общий, а не цитата.
+Процедуры, нормативы, работы и заявки всегда требуют проверенные источники.
 
 `409 STALE_SESSION` означает, что нужно получить snapshot и повторить вопрос. Это не разрешает
 автоматический повтор создания/отправки заявки.
@@ -152,11 +158,22 @@ UI отображает у ответа только `sources` этого соо
 | `anomaly_type` | string | Код F01–F14 из диагностики |
 | `anomaly_title` | string | Название из диагностики |
 | `conclusion` | string | Обоснованный текст |
-| `urgency` | `low / medium / high` | Внутреннее значение; UI показывает русское название |
-| `urgency_reason` | string | Структурированное основание |
+| `proposed_urgency` | `low / medium / high` | Предложение политики, неизменно для проекта |
+| `urgency` | `low / medium / high` | Финальный выбор механика; UI показывает русское название |
+| `urgency_overridden` | boolean | Финальный выбор отличается от предложения |
+| `urgency_reason` | string | Структурированное основание предложения |
 | `operations` | string[] | Непустой список |
 | `spare_parts` | string[] | Может быть пустым |
 | `references` | SourceRef[] | Непустой проверенный список |
+
+### `POST /api/conversations/{session_id}/ticket-drafts/{draft_id}/urgency`
+
+Запрос: `{ "urgency": "low|medium|high", "expected_revision": 0 }`. Допустимо только для
+актуального draft в `DRAFT_READY`. Backend увеличивает revision и меняет только финальный
+приоритет; proposed_urgency, operations, references, conclusion и evidence сохраняются.
+LLM не вызывается. Ответ `200`: `{ "draft": TicketDraftView, "session": SessionSnapshot }`.
+Старая revision и прежнее подтверждение не разрешают submit; дополнительные поля запроса
+запрещены схемой. После `SUBMITTED` изменение запрещено.
 
 ### `POST /api/conversations/{session_id}/ticket-drafts/{draft_id}/submit`
 
