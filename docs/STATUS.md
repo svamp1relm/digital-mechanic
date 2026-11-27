@@ -200,3 +200,52 @@
 - Финальные принятые серии и flows (34 conversations): 43 LLM calls, 7 retry;
   472784 prompt + 47667 completion = 520451 total tokens, суммарное время LLM 399832 мс.
   Денежная стоимость без актуального прайса Polza не рассчитана. Коммит/push не выполнялись.
+
+
+## FINAL_CORE_FIX 27.11.2026
+
+- F05 получил отдельный prompt с разрешёнными hits числами, запретом моментов из соседних
+  таблиц и обязательным отказом без чисел. Реальные 3/3: HTTP 200, EVIDENCE_MISSING,
+  revision 1, sources=[], works/parts=[], без 39,2 Н·м и replacement-only. Unit и retry
+  подтверждают отказ без нового RAG.
+- Torque primary/retry упрощены до четырёх частей с отдельными короткими SourceRef для
+  каждого момента и числа приёмов. Реальные 3/3 HTTP 200: 421–461/430–470 Н·м, два и
+  не менее трёх приёмов, несогласованность 42–46 кгс·м, приоритет сборки как обоснование
+  команды. Unit отклоняет отсутствие claims/sources; retry исправляет их без нового RAG.
+- Контрольный F01 выявил numeric subject «менее чем через 15 минут». Sanitizer теперь
+  нормализует subject только при ровно одном числе с единицей, сохраняя quote/chunk и
+  диапазоны. После этого F01 прошёл draft → chat → submit с полным объяснением,
+  собственными источниками и revision 2. Первый 502 не скрыт; следующие E2E успешны.
+- Контроли: P0 Y652CK98/S-0132 остаётся ANOMALY_UNCONFIRMED, RAG=LLM=ТОиР=0.
+  F04 override medium→low: rev.2→3, stale submit 409, `TKT-0001`, повтор 409. F01 control
+  `TKT-0002`, F01 после sanitizer `TKT-0003`. Pressure control HTTP 200 с обеими нормами.
+- Автоматика: 328 Python passed + 5 subtests, 39 frontend passed, typecheck/build,
+  collect-only, subprocess imports 4/4, `git diff --check`. Все 195 сетевых ML: 111 NORMAL,
+  15 RETRY_REQUIRED, 4 ANOMALY_UNCONFIRMED, 65 retrieval; 61/65 candidates, 4 no_candidates.
+  Golden 21/21 с recall/facts/references/refusal=1.0. UI 360/1440 показывает P0 без draft
+  и overflow, масштаб 200% работает.
+- Финальные F05/torque и контроли: 19 LLM calls, 3 retry; 193695 prompt + 17706 completion =
+  211401 total tokens, суммарное время LLM 143094 мс. Draft и изменение приоритета новых
+  LLM-вызовов не создают. Открытых P0/P1 в этой матрице нет; G4 и commit/push не выполнялись.
+
+
+## FINAL_TORQUE_QUOTE_FIX 27.11.2026
+
+- Torque primary/retry требуют `normalize_quote(source.quote) in normalize_quote(hit.text)`,
+  запрещают пропуск слов/строк и склейку заголовка таблицы с числовой ячейкой через другой текст.
+  `repair_quote` и conflict validators не изменялись. Отдельно обязателен термин
+  «консервативный вариант», поскольку в первой серии модель его опустила.
+- Regression `backend/tests/test_torque_quotes.py`: склеенный «Момент затяжки Н·м (кгс·м)»
+  отклоняется; непрерывный заголовок с «Резьбовое соединение» принимается; retry получает
+  chunk_id и исходную quote и не повторяет RAG. Числа, единицы и отрицания сохраняются.
+- Финальные torque 3/3 HTTP 200, revision 0, без retry: 421–461 и 430–470 Н·м, два и не менее
+  трёх приёмов, несогласованность 42–46 кгс·м, РК 41/248/286 и РЭ 68, приоритет сборки как
+  обоснование команды. SourceRef непрерывные; table quote без пропущенного заголовка.
+- Контроли: F05 HTTP 200 EVIDENCE_MISSING без чисел; P0 остаётся ANOMALY_UNCONFIRMED,
+  RAG=LLM=ТОиР=0; pressure HTTP 200 с обеими нормами; F01 HTTP 200 с обеими парами диапазонов
+  и временными формулировками, `TKT-0001`; F04 override medium→low, rev.2→3, stale 409,
+  `TKT-0002`, повтор 409. Draft и override новых LLM-вызовов не создают.
+- Автоматика: 330 Python passed + 5 subtests, 39 frontend passed, typecheck/build,
+  collect-only, subprocess imports 4/4 и `git diff --check` успешны. Финальные torque и
+  контроли: 8 LLM calls, 1 retry; 81620 prompt + 8129 completion = 89749 total tokens,
+  время LLM 60921 мс. Открытых P0/P1 в этой матрице нет; G4/commit/push не выполнялись.

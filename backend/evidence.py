@@ -227,6 +227,15 @@ class EvidenceValidator:
                 for source in candidates
             )
 
+        def normalize_numeric_item(item):
+            if item.kind != "numeric":
+                return item
+            requirements = numeric_requirements(item.subject)
+            if len(requirements) != 1:
+                return item
+            return item.model_copy(update={"subject": next(iter(requirements))})
+
+        evidence = tuple(normalize_numeric_item(item) for item in evidence)
         sources = expand_sources(sources, result.answer)
         evidence = tuple(
             item.model_copy(
