@@ -13,6 +13,7 @@ import { ChatPanel } from './components/ChatPanel';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { DiagnosticPanel } from './components/DiagnosticPanel';
 import { DraftCard } from './components/DraftCard';
+import { Help } from './components/Help';
 import { StateNotice } from './components/StateNotice';
 import { createApi } from './config';
 import { resolveIntent } from './domain/intents';
@@ -34,7 +35,7 @@ const faultOptions: { value: MockFault; label: string }[] = [
   { value: 'submit-accepted-network', label: 'Submit: обрыв после приёма' },
   { value: 'submit-unknown-network', label: 'Submit: неизвестный исход' },
   { value: 'submit-toir-timeout', label: 'Submit: TOIR_TIMEOUT' },
-  { value: 'session-lost', label: 'Snapshot: SESSION_NOT_FOUND' },
+  { value: 'session-lost', label: 'Сессия: данные не найдены' },
 ];
 
 interface AppProps {
@@ -123,7 +124,7 @@ export default function App({ api: providedApi }: AppProps) {
         setSession(restored);
         setSelectedVehicleId(restored.vehicle.vehicle_id);
         setSelectedCheckId(restored.session_id ?? '');
-        setNotice({ tone: 'info', text: 'Состояние диалога восстановлено с backend. История чата в snapshot не входит.' });
+        setNotice({ tone: 'info', text: 'Данные диалога восстановлены с сервера. История чата не восстанавливается.' });
       } else if (snapshotResult.status === 'rejected') {
         const normalized = asApiError(snapshotResult.reason);
         if (normalized.code === 'SESSION_NOT_FOUND') {
@@ -375,7 +376,7 @@ export default function App({ api: providedApi }: AppProps) {
         const fresh = await recoverSnapshot('Состояние восстановлено после спорной отправки. Автоматического повтора не было.');
         if (fresh?.state === 'SUBMITTED' && fresh.ticket_number) {
           setSubmitUncertain(false);
-          setNotice({ tone: 'success', text: `Отправка подтверждена snapshot: заявка ${fresh.ticket_number}. Повтор не выполнялся.` });
+          setNotice({ tone: 'success', text: `Отправка подтверждена: заявка ${fresh.ticket_number}. Повтор не выполнялся.` });
         } else if (fresh) {
           setSubmitUncertain(true);
           setNotice({ tone: 'warning', text: 'Исход внешней отправки неизвестен. Автоповтора не было. При ручном повторе после нового подтверждения возможен дубликат.' });
@@ -397,7 +398,7 @@ export default function App({ api: providedApi }: AppProps) {
       setMessages([]);
       setConfirmed(false);
       setConfirmOpen(false);
-      setNotice({ tone: 'info', text: 'Актуальный snapshot получен. Локальная история чата очищена; подтверждение, если оно было показано, снято.' });
+      setNotice({ tone: 'info', text: 'Данные обновлены. История чата очищена; подтверждение отправки, если оно было показано, снято.' });
     } catch (requestError) {
       const normalized = asApiError(requestError);
       if (normalized.code === 'SESSION_NOT_FOUND') resetLostSession(normalized.message);
@@ -447,6 +448,7 @@ export default function App({ api: providedApi }: AppProps) {
           <div><strong>Цифровой механик</strong><span>Диагностика с доказательствами</span></div>
         </div>
         <div className="header-meta">
+          <Help />
           <span className="environment-badge">{api instanceof MockApi ? 'G2 · Мок API' : 'G2 · Backend API'}</span>
           {api instanceof MockApi ? (
             <details className="mock-lab">
@@ -531,8 +533,14 @@ export default function App({ api: providedApi }: AppProps) {
                 <span>Состояние сессии</span>
                 <code>{session.conversation_id}</code>
                 <span>revision {session.revision}</span>
-                <button className="button button-ghost snapshot-button" type="button" onClick={() => void refreshSnapshot()} disabled={busy}>
-                  {operation === 'restore' ? 'Восстанавливаю…' : 'Получить snapshot'}
+                <button
+                  className="button button-ghost snapshot-button"
+                  type="button"
+                  title="Загрузить актуальные результаты диагностики и заявки с сервера. Повторная диагностика не запускается."
+                  onClick={() => void refreshSnapshot()}
+                  disabled={busy}
+                >
+                  {operation === 'restore' ? 'Обновляю…' : 'Обновить данные'}
                 </button>
               </div>
             ) : null}
@@ -543,7 +551,7 @@ export default function App({ api: providedApi }: AppProps) {
             <ul>
               <li>Решение и допуск задаёт backend.</li>
               <li>Submit только из явного подтверждения.</li>
-              <li>После сбоя сначала восстанавливаем snapshot.</li>
+              <li>После сбоя сначала обновляем данные.</li>
             </ul>
           </section>
         </aside>

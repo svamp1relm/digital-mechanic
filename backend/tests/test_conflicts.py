@@ -129,6 +129,27 @@ def test_main_bearing_conflict_requires_torques_steps_and_team_rationale():
         )
     assert error.value.details["missing_claims"] == ["main_bearing_conflict_sources"]
 
+    refusal = AgentResult(
+        outcome="insufficient_evidence",
+        verdict="uncertain",
+        answer="Не удалось полностью подтвердить нормативы и приёмы затяжки.",
+        sources=(),
+    )
+    EvidenceValidator().validate_chat(
+        refusal, retrieval, "ЯМЗ-236М2", "Как затягивать болты коренных подшипников?"
+    )
+
+    unsupported_refusal = refusal.model_copy(
+        update={"answer": "Не удалось подтвердить момент 430–470 Н·м."}
+    )
+    with pytest.raises(AppError):
+        EvidenceValidator().validate_chat(
+            unsupported_refusal,
+            retrieval,
+            "ЯМЗ-236М2",
+            "Как затягивать болты коренных подшипников?",
+        )
+
 
 def test_pressure_recovery_expands_exact_table_quote_to_unit_header():
     wide, safe = pressure_fixtures()

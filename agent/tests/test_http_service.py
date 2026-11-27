@@ -138,6 +138,8 @@ async def test_http_agent_makes_one_structured_call_with_retrieval_only():
     assert "дословно равен полной строке" in prompt["task"]
     assert "conclusion/procedure/works/parts и answer" in prompt["task"]
     assert "3–12 слов" in prompt["task"]
+    assert "перемешал колонки" in prompt["task"]
+    assert "несколько коротких SourceRef" in prompt["task"]
     assert "менее чем через 15 минут" not in prompt["task"]
     assert "applicability" in prompt["task"]
 
@@ -503,6 +505,51 @@ async def test_http_agent_adds_valve_conflict_only_to_f01_prompt():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("has_pressure_conflict", [False, True])
+async def test_http_agent_f02_retry_requires_conservative_uncertain_result(
+    has_pressure_conflict: bool,
+):
+    from agent.models import LLM_VALIDATION_RETRY
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["payload"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": make_result().model_dump_json()}}]},
+        )
+
+    service = HttpAgentService(
+        base_url="http://llm.test/v1",
+        api_key="test-key",
+        model="test-model",
+        transport=httpx.MockTransport(handler),
+    )
+    retrieval = make_retrieval()
+    if has_pressure_conflict:
+        hit = retrieval.hits[0].model_copy(
+            update={"text": "Давление масла 400-700 кПа; другой режим 400-730 кПа."}
+        )
+        retrieval = retrieval.model_copy(update={"hits": (hit,)})
+    await service.diagnose(
+        make_diagnostic().model_copy(
+            update={"anomaly_type": "F02", "anomaly_title": "Низкое давление масла"}
+        ),
+        retrieval.model_copy(update={"warnings": (LLM_VALIDATION_RETRY,)}),
+    )
+
+    task = json.loads(seen["payload"]["messages"][1]["content"])["task"]
+    assert "Не повторяй попытку сформировать заявку" in task
+    assert "outcome=insufficient_evidence, verdict=uncertain" in task
+    assert "works=[], parts=[], evidence=[]" in task
+    assert ("400–700 кПа" in task) is has_pressure_conflict
+    assert ("400–730 кПа" in task) is has_pressure_conflict
+    if not has_pressure_conflict:
+        assert "Не добавляй технические числа" in task
+
+
+@pytest.mark.anyio
 async def test_http_agent_does_not_contaminate_f05_with_oil_pressure_rule():
     seen = {}
 
@@ -583,7 +630,7 @@ async def test_http_agent_preserves_node_procedure_guidance_on_retry(
     ],
 )
 @pytest.mark.parametrize("retry", [False, True])
-async def test_http_agent_chat_preserves_required_conflicts_on_retry(
+async def test_http_agent_chat_preserves_required_conflicts_or_safe_refusal_on_retry(
     question: str, required: tuple[str, ...], retry: bool
 ):
     from agent.models import LLM_VALIDATION_RETRY
@@ -606,9 +653,89 @@ async def test_http_agent_chat_preserves_required_conflicts_on_retry(
     retrieval = make_retrieval().model_copy(
         update={"warnings": (LLM_VALIDATION_RETRY,) if retry else ()}
     )
+    if "корен" in question and not retry:
+        hit = retrieval.hits[0].model_copy(
+            update={
+                "text": retrieval.hits[0].text
+                + " Момент затяжки Н·м (кгс·м): 430-470 (43-47)."
+            }
+        )
+        retrieval = retrieval.model_copy(update={"hits": (hit,)})
+    if "давлен" in question:
+        hit = retrieval.hits[0].model_copy(
+            update={
+                "text": retrieval.hits[0].text
+                + " Давление масла 400-700 кПа; другая таблица 400-730 кПа."
+            }
+        )
+        retrieval = retrieval.model_copy(update={"hits": (hit,)})
     await service.answer(question, retrieval)
 
     task = json.loads(seen["payload"]["messages"][1]["content"])["task"]
-    for text in required:
-        assert text in task
+    if retry and ("корен" in question or "давлен" in question):
+        assert "Не повторяй нормативный ответ" in task
+        assert "outcome=insufficient_evidence, verdict=uncertain" in task
+        assert "sources=[]" in task
+        assert "Не используй технические числа" in task
+    else:
+        for text in required:
+            assert text in task
     assert "специалист" not in task
+
+    if "корен" in question and not retry:
+        await service.answer(question, make_retrieval())
+        task_without_rounded = json.loads(seen["payload"]["messages"][1]["content"])[
+            "task"
+        ]
+        assert "421–461" in task_without_rounded
+        assert "430–470" not in task_without_rounded
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("retry", [False, True])
+async def test_http_agent_chat_pressure_uses_actual_hits_without_yamz236_norms(
+    retry: bool,
+):
+    from agent.models import LLM_VALIDATION_RETRY
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["payload"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": make_result().model_dump_json()}}]},
+        )
+
+    service = HttpAgentService(
+        base_url="http://llm.test/v1",
+        api_key="test-key",
+        model="test-model",
+        transport=httpx.MockTransport(handler),
+    )
+    hit = make_hit().model_copy(
+        update={
+            "text": (
+                "Давление масла прогретого двигателя 400…635 кПа при номинальной "
+                "частоте. Проверить давление масла эталонным манометром."
+            ),
+            "document": "536.3902150 РЭ",
+            "page": 158,
+            "engine_models": ("ЯМЗ-536",),
+        }
+    )
+    retrieval = make_retrieval().model_copy(
+        update={
+            "engine_model": "ЯМЗ-536",
+            "hits": (hit,),
+            "warnings": (LLM_VALIDATION_RETRY,) if retry else (),
+        }
+    )
+
+    await service.answer("Какая норма давления масла для ЯМЗ-536?", retrieval)
+
+    task = json.loads(seen["payload"]["messages"][1]["content"])["task"]
+    assert "635 кПа" in task
+    assert "400–700" not in task
+    assert "400–730" not in task
+    assert "quote" in task

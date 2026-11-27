@@ -164,7 +164,7 @@ class EvidenceValidator:
     ) -> AgentResult:
         hits = {hit.chunk_id: hit for hit in retrieval.hits}
 
-        def repair(source: SourceRef, require_quote: bool) -> SourceRef:
+        def repair(source: SourceRef, require_quote: bool) -> tuple[SourceRef, ...]:
             hit = hits.get(source.chunk_id)
             if (
                 hit is None
@@ -180,24 +180,40 @@ class EvidenceValidator:
                 )
             if source.quote is None:
                 if not require_quote:
-                    return source
+                    return (source,)
                 raise AppError(
                     502, "LLM_BAD_RESPONSE", "Для доказательства нужна точная цитата."
                 )
             quote = repair_quote(hit.text, source.quote)
-            if quote is None:
-                raise AppError(
-                    502,
-                    "LLM_BAD_RESPONSE",
-                    "Цитату нельзя однозначно восстановить из указанного чанка.",
-                    details={"chunk_id": source.chunk_id, "quote": source.quote},
+            if quote is not None:
+                return (source.model_copy(update={"quote": quote}),)
+            normalized_hit = normalize_quote(hit.text)
+            lines = tuple(
+                dict.fromkeys(
+                    normalized
+                    for line in source.quote.splitlines()
+                    if (normalized := normalize_quote(line))
                 )
-            return source.model_copy(update={"quote": quote})
+            )
+            if len(lines) > 1 and all(line in normalized_hit for line in lines):
+                return tuple(
+                    source.model_copy(update={"quote": line}) for line in lines
+                )
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "Цитату нельзя однозначно восстановить из указанного чанка.",
+                details={"chunk_id": source.chunk_id, "quote": source.quote},
+            )
 
         def repaired_sources(
             candidates: tuple[SourceRef, ...], require_quote: bool
         ) -> tuple[SourceRef, ...]:
-            return tuple(repair(source, require_quote) for source in candidates)
+            return tuple(
+                repaired
+                for source in candidates
+                for repaired in repair(source, require_quote)
+            )
 
         sources = repaired_sources(result.sources, result.verdict == "applicable")
         evidence = tuple(
@@ -533,6 +549,8 @@ class EvidenceValidator:
         self._validate_numeric_quotes(
             required_numeric, result.sources, 502, "LLM_BAD_RESPONSE"
         )
+        if result.verdict == "uncertain" and not required_numeric and not result.sources:
+            return
         self._validate_valve_chat_claims(result.answer, result.sources)
         normalized_question = (question or "").casefold().replace("ё", "е")
         retrieval_text = normalize_numeric_subject(

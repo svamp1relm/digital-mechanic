@@ -146,7 +146,7 @@ describe('G2: безопасный submit', () => {
     await confirmAndSubmit(user);
 
     await screen.findByText('TOIR-2026-0042');
-    expect(screen.getByText(/Отправка подтверждена snapshot/)).toBeInTheDocument();
+    expect(screen.getByText(/Отправка подтверждена: заявка/)).toBeInTheDocument();
     expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(1);
     expect(api.calls.at(-1)?.path).toMatch(/^\/conversations\/conversation-1$/);
   });
@@ -252,7 +252,7 @@ describe('G2: ошибки и негативные состояния', () => {
     const api = new MockApi({ delay: 0 });
     const user = await draftScreen(api);
     api.setFault('session-lost');
-    await user.click(screen.getByRole('button', { name: 'Получить snapshot' }));
+    await user.click(screen.getByRole('button', { name: 'Обновить данные' }));
     await screen.findByText(/Сессия недоступна после перезапуска сервера/);
     expect(screen.getByRole('heading', { name: 'Выберите машину, чтобы начать' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Заявка на обслуживание' })).not.toBeInTheDocument();
@@ -313,8 +313,32 @@ describe('G2: восстановление', () => {
     render(<App api={api} />);
     await screen.findByText(submitted.ticket_number);
 
-    expect(screen.getByText(/Состояние диалога восстановлено с backend/)).toBeInTheDocument();
+    expect(screen.getByText(/Данные диалога восстановлены с сервера/)).toBeInTheDocument();
     expect(api.calls.map((call) => call.path)).toEqual(['/vehicles', '/conversations/conversation-1']);
     expect(api.calls.some((call) => call.path.endsWith('/submit'))).toBe(false);
+  });
+});
+
+describe('Справка', () => {
+  it('открывается из шапки, объясняет порядок работы и термины без раздела API', async () => {
+    const user = userEvent.setup();
+    render(<App api={new MockApi({ delay: 0 })} />);
+
+    await user.click(screen.getByRole('button', { name: 'Справка' }));
+    const dialog = screen.getByRole('dialog', { name: 'Справка' });
+    expect(within(dialog).getByRole('tab', { name: 'Как пользоваться' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(dialog).getByText('Выберите машину и запись')).toBeInTheDocument();
+    expect(within(dialog).getByText('Проверьте и отправьте заявку')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('tab', { name: 'API' })).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('tab', { name: 'Термины' }));
+    expect(within(dialog).getByText('Акустическая проверка')).toBeInTheDocument();
+    expect(within(dialog).getByText('ТОиР')).toBeInTheDocument();
+    expect(within(dialog).getByText('Обновление данных')).toBeInTheDocument();
+    expect(within(dialog).getByText(/Кнопка «Обновить данные»/)).toBeInTheDocument();
+    expect(within(dialog).queryByText('Snapshot')).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Закрыть справку' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });

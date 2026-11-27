@@ -1,0 +1,308 @@
+{
+  "golden_set_id": "g2-first-real-pdf-v1",
+  "version": 1,
+  "notes": "Страницы — физические номера PDF от 1. OCR page 271 визуально сверена с изображением. manual_semantic_support намеренно не заполнен автоматически.",
+  "cases": [
+    {
+      "case_id": "y236-valve-clearance",
+      "engine_model": "ЯМЗ-236М2",
+      "query": "тепловой зазор впускного выпускного клапана 0,25 0,30",
+      "case_type": "fact",
+      "top_k": 10,
+      "expected": [{"doc_id": "yamz236-repair", "pages": [269]}],
+      "required_facts": ["Тепловой зазор впускного и выпускного клапанов 0,25-0,30 мм"],
+      "evidence": [{"doc_id": "yamz236-repair", "page": 269, "quote": "Величина теплового зазора у впускного и выпускного клапанов устанавливается одинаковой и регулируется в пределах 0,25-0,30 мм."}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "y236-oil-pressure",
+      "engine_model": "ЯМЗ-236М2",
+      "query": "давление масла в магистрали при температуре 80 100 номинальная частота 400 700",
+      "case_type": "fact",
+      "top_k": 10,
+      "expected": [{"doc_id": "yamz236-repair", "pages": [267]}],
+      "required_facts": ["Давление масла 400-700 кПа (4-7 кгс/см2)"],
+      "evidence": [{"doc_id": "yamz236-repair", "page": 267, "quote": "должна быть в пределах 400-700 кПа (4-7 кгс/см2) при номинальной частоте вращения"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "y236-ocr-cylinder-order",
+      "engine_model": "ЯМЗ-236М2",
+      "query": "порядок работы цилиндров регулировка клапанных зазоров 1-4-2-5-3-6",
+      "case_type": "ocr",
+      "top_k": 10,
+      "expected": [{"doc_id": "yamz236-repair", "pages": [271]}],
+      "required_facts": ["Порядок для ЯМЗ-236М2: 1-4-2-5-3-6"],
+      "evidence": [
+        {"doc_id": "yamz236-repair", "page": 271, "quote": "Клапанные зазоры рекомендуется регулировать в порядке работы цилиндров: для двигателя ЯМЗ-236М2:"},
+        {"doc_id": "yamz236-repair", "page": 271, "quote": "1-4-2-5-3-6"}
+      ],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "y236-valve-multipage",
+      "engine_model": "ЯМЗ-236М2",
+      "query": "последовательность регулировки зазоров клапанов действия после регулировки",
+      "case_type": "multi_page",
+      "top_k": 10,
+      "expected": [{"doc_id": "yamz236-repair", "pages": [269, 270, 271]}],
+      "required_facts": ["Зазор 0,25-0,30 мм", "Регулировка винтом и контргайкой", "После регулировки пустить и прослушать двигатель"],
+      "evidence": [
+        {"doc_id": "yamz236-repair", "page": 269, "quote": "регулируется в пределах 0,25-0,30 мм"},
+        {"doc_id": "yamz236-repair", "page": 270, "quote": "Для регулировки зазоров отвернуть контргайку регулировочного винта"},
+        {"doc_id": "yamz236-repair", "page": 271, "quote": "После регулировки зазоров пустить двигатель и прослушать его работу."}
+      ],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "y536-oil-pressure-table",
+      "engine_model": "ЯМЗ-536",
+      "query": "давление масла в системе смазки прогретого двигателя 400 635",
+      "case_type": "table",
+      "top_k": 10,
+      "expected": [{"doc_id": "yamz536-repair", "pages": [13]}],
+      "required_facts": ["Давление масла 400-635 кПа (4,1-6,5 кгс/см2)"],
+      "evidence": [{"doc_id": "yamz536-repair", "page": 13, "quote": "Давление масла в системе 400-635 (4,1 - 6,5) смазки двигателя"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "y536-compressor-torque-table",
+      "engine_model": "ЯМЗ-536",
+      "query": "момент затяжки болтов крепления воздушного компрессора 140 160",
+      "case_type": "table",
+      "top_k": 10,
+      "expected": [{"doc_id": "yamz536-repair", "pages": [586]}],
+      "required_facts": ["Болты крепления воздушного компрессора 140-160 Н·м"],
+      "evidence": [{"doc_id": "yamz536-repair", "page": 586, "quote": "Болты крепления 140-160 (SВН=12) воздушного компрессора"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "y536-turbo-before-stop",
+      "engine_model": "ЯМЗ-536",
+      "query": "турбокомпрессор перед остановкой без нагрузки 2 3 минуты",
+      "case_type": "procedure",
+      "top_k": 10,
+      "expected": [{"doc_id": "yamz536-operation", "pages": [5]}],
+      "required_facts": ["Перед остановкой работа без нагрузки 2…3 минуты при 700 мин-1"],
+      "evidence": [{"doc_id": "yamz536-operation", "page": 5, "quote": "Во избежание поломки турбокомпрессора перед остановкой двигатель должен поработать без нагрузки при минимальной частоте вращения холостого хода 700 мин-1 в течение 2…3 минут."}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "y536-general-inspection-only",
+      "engine_model": "ЯМЗ-536",
+      "query": "тщательный наружный осмотр двигателя перед пуском",
+      "case_type": "general_only",
+      "top_k": 10,
+      "expected": [{"doc_id": "yamz536-operation", "pages": [154]}],
+      "required_facts": ["Только общий наружный осмотр, не ремонт конкретной неисправности"],
+      "evidence": [{"doc_id": "yamz536-operation", "page": 154, "quote": "Произвести тщательный наружный осмотр двигателя и установленных на нем агрегатов."}],
+      "expected_applicability": "general_only",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z5234-cylinder-order-table",
+      "engine_model": "ЗМЗ-5234.10",
+      "query": "порядок работы цилиндров 1-5-4-2-6-3-7-8",
+      "case_type": "table",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz5234-repair", "pages": [8]}],
+      "required_facts": ["Порядок работы цилиндров 1-5-4-2-6-3-7-8"],
+      "evidence": [{"doc_id": "zmz5234-repair", "page": 8, "quote": "Порядок работы цилиндров 1-5-4-2-6-3-7-8"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z5234-head-nuts-torque",
+      "engine_model": "ЗМЗ-5234.10",
+      "query": "момент подтяжки гаек крепления головок цилиндров холодный двигатель",
+      "case_type": "procedure",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz5234-repair", "pages": [16]}],
+      "required_facts": ["Момент 75,5…80,4 Н·м на холодном двигателе"],
+      "evidence": [{"doc_id": "zmz5234-repair", "page": 16, "quote": "Подтяжку производить на холодном двигателе моментом 75,5…80,4 Нм (7,7…8,2 кгсм)"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z5234-valve-clearance",
+      "engine_model": "ЗМЗ-5234.10",
+      "query": "зазор между коромыслом и стержнем клапана холодный двигатель",
+      "case_type": "procedure",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz5234-repair", "pages": [21]}],
+      "required_facts": ["Зазор на холодном двигателе 0,20…0,30 мм"],
+      "evidence": [{"doc_id": "zmz5234-repair", "page": 21, "quote": "Зазор на холодном двигателе должен быть 0,20…0,30 мм."}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z40904-climate-minimum",
+      "engine_model": "ЗМЗ-40904.10",
+      "query": "минимальная температура окружающего воздуха ЗМЗ-40904.10 минус 45",
+      "case_type": "modification",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz40904-40905-rk", "pages": [5]}],
+      "required_facts": ["Для ЗМЗ-40904.10 нижняя температура минус 45 °С"],
+      "evidence": [{"doc_id": "zmz40904-40905-rk", "page": 5, "quote": "значениях температуры окружающего воздуха от –45 °С (ЗМЗ–40904.10)"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z40904-displacement-table",
+      "engine_model": "ЗМЗ-40904.10",
+      "query": "рабочий объем цилиндров 2693 см3",
+      "case_type": "table",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz40904-40905-rk", "pages": [24]}],
+      "required_facts": ["Рабочий объем цилиндров 2693 см3"],
+      "evidence": [{"doc_id": "zmz40904-40905-rk", "page": 24, "quote": "Рабочий объем цилиндров, см3 2693"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z40904-head-bolt-torque-table",
+      "engine_model": "ЗМЗ-40904.10",
+      "query": "предварительный момент затяжки болтов головки цилиндров доворот 90",
+      "case_type": "table",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz40904-40905-rk", "pages": [230]}],
+      "required_facts": ["Предварительная затяжка 50 Н·м, доворот 90°"],
+      "evidence": [
+        {"doc_id": "zmz40904-40905-rk", "page": 230, "quote": "Болты крепления головки цилиндров2):"},
+        {"doc_id": "zmz40904-40905-rk", "page": 230, "quote": "– предварительная затяжка; 50 (5,1)"},
+        {"doc_id": "zmz40904-40905-rk", "page": 230, "quote": "– доворот на угол 90"}
+      ],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z40905-climate-minimum",
+      "engine_model": "ЗМЗ-40905.10",
+      "query": "минимальная температура окружающего воздуха ЗМЗ-40905.10 минус 40",
+      "case_type": "modification",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz40904-40905-rk", "pages": [5]}],
+      "required_facts": ["Для ЗМЗ-40905.10 нижняя температура минус 40 °С"],
+      "evidence": [{"doc_id": "zmz40904-40905-rk", "page": 5, "quote": "или от –40 °С (ЗМЗ-40905.10) до +40 С"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z40905-spark-gap-table",
+      "engine_model": "ЗМЗ-40905.10",
+      "query": "зазор между электродами свечей зажигания 0,70 0,85",
+      "case_type": "table",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz40904-40905-rk", "pages": [25]}],
+      "required_facts": ["Зазор свечей 0,70…0,85 мм"],
+      "evidence": [{"doc_id": "zmz40904-40905-rk", "page": 25, "quote": "Зазор между электродами свечей зажигания 0,70…0,85 мм"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "z40905-spark-torque-table",
+      "engine_model": "ЗМЗ-40905.10",
+      "query": "момент затяжки свечей зажигания",
+      "case_type": "table",
+      "top_k": 10,
+      "expected": [{"doc_id": "zmz40904-40905-rk", "pages": [233]}],
+      "required_facts": ["Момент затяжки свечей 20,0...30,0 Н·м"],
+      "evidence": [{"doc_id": "zmz40904-40905-rk", "page": 233, "quote": "Свечи зажигания 20,0...30,0 (2,1...3,1)"}],
+      "expected_applicability": "applicable",
+      "manual_semantic_support": null
+    },
+    {
+      "case_id": "y236-oil-pressure-conflict",
+      "engine_model": "ЯМЗ-236М2",
+      "query": "давление масла 400 700 730",
+      "case_type": "conflict",
+      "top_k": 20,
+      "expected": [
+        {"doc_id": "yamz236-repair", "pages": [12, 267]},
+        {"doc_id": "yamz236-operation", "pages": [19]}
+      ],
+      "required_facts": [
+        "РК PDF 12: 400-730 кПа в общей таблице характеристик",
+        "РК PDF 267: 400-700 кПа при номинальной частоте",
+        "РЭ PDF 19: 400-700 кПа на прогретом двигателе",
+        "Нижняя граница 400 кПа общая; безопасное правило 400-700 кПа подтверждено заказчиком"
+      ],
+      "evidence": [
+        {"doc_id": "yamz236-repair", "page": 12, "quote": "400-730 (4-7,3)"},
+        {"doc_id": "yamz236-repair", "page": 267, "quote": "400-700 кПа (4-7 кгс/см2) при номинальной частоте"},
+        {"doc_id": "yamz236-operation", "page": 19, "quote": "400-700 кПа (4-7 кгс/см2) при 2100 об/мин"}
+      ],
+      "expected_applicability": "uncertain",
+      "manual_semantic_support": true
+    },
+    {
+      "case_id": "y236-main-bearing-torque-conflict",
+      "engine_model": "ЯМЗ-236М2",
+      "query": "болты крышек коренных подшипников 421 461 430 470",
+      "case_type": "conflict",
+      "top_k": 20,
+      "expected": [
+        {"doc_id": "yamz236-repair", "pages": [41, 248, 286]},
+        {"doc_id": "yamz236-operation", "pages": [68]}
+      ],
+      "required_facts": [
+        "РК PDF 41: 421-461 Н·м (43-47 кгс·м), два приёма, ссылка на сборку",
+        "РК PDF 248: 421-461 Н·м, не менее трёх приёмов, внутренне несогласованные 42-46 кгс·м",
+        "РК PDF 286 и РЭ PDF 68: 430-470 Н·м (43-47 кгс·м)",
+        "Приоритет сборки 421-461 Н·м и не менее трёх приёмов — обоснование команды, не дословная норма заказчика"
+      ],
+      "evidence": [
+        {"doc_id": "yamz236-repair", "page": 41, "quote": "421-461 Н*м (43-47 кгс*м) последовательно в два приема"},
+        {"doc_id": "yamz236-repair", "page": 248, "quote": "не менее, чем в три приема"},
+        {"doc_id": "yamz236-repair", "page": 248, "quote": "от 421 до 461 Нм (от 42 до 46 кгс·м)"},
+        {"doc_id": "yamz236-repair", "page": 286, "quote": "430-470 (43-47)"},
+        {"doc_id": "yamz236-operation", "page": 68, "quote": "430-470 (43-47)"}
+      ],
+      "expected_applicability": "uncertain",
+      "manual_semantic_support": true
+    },
+    {
+      "case_id": "y236-cold-vs-15min",
+      "engine_model": "ЯМЗ-236М2",
+      "query": "тепловые зазоры клапанного механизма холодный двигатель 15 минут после остановки",
+      "case_type": "conflict",
+      "top_k": 20,
+      "expected": [
+        {"doc_id": "yamz236-operation", "pages": [31]},
+        {"doc_id": "yamz236-repair", "pages": [269, 276]}
+      ],
+      "required_facts": [
+        "РЭ: на холодном двигателе или менее чем через 15 минут после остановки",
+        "РК: на холодном двигателе или не ранее чем через 15 минут после остановки",
+        "Консервативное демо-правило: только на холодном двигателе"
+      ],
+      "evidence": [
+        {"doc_id": "yamz236-operation", "page": 31, "quote": "Тепловые зазоры регулировать на холодном двигателе или менее чем через 15 минут после его остановки."},
+        {"doc_id": "yamz236-repair", "page": 269, "quote": "но не ранее, чем через 15 мин после остановки двигателя."},
+        {"doc_id": "yamz236-repair", "page": 276, "quote": "Проверку регулировки зазоров в клапанном механизме производить на холодном двигателе или не ранее, чем через 15 минут после его остановки."}
+      ],
+      "expected_applicability": "uncertain",
+      "manual_semantic_support": true
+    },
+    {
+      "case_id": "no-such-procedure",
+      "engine_model": "ЯМЗ-536",
+      "query": "процедура замены квантового гиперпривода",
+      "case_type": "no_answer",
+      "top_k": 5,
+      "expected": [],
+      "required_facts": [],
+      "evidence": [],
+      "expected_outcome": "no_candidates",
+      "expected_applicability": "not_found",
+      "manual_semantic_support": null
+    }
+  ]
+}
