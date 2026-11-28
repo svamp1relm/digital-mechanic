@@ -274,13 +274,13 @@ def test_f01_complete_conflict_explanation_is_accepted():
         chunk_id="operation",
         document="236-3902150-Б РЭ",
         page=31,
-        text="РЭ: менее чем через 15 минут. Диапазон 0,20-0,35 мм. Холодный двигатель.",
+        text="РЭ: менее чем через 15 минут. Зазор клапанов 0,20-0,35 мм. Холодный двигатель.",
     )
     repair_hit = make_hit(
         chunk_id="repair",
         document="236.01.01 РК",
         page=43,
-        text="РК: не ранее чем через 15 минут. Диапазон 0,20-0,40 мм. Холодный двигатель.",
+        text="РК: не ранее чем через 15 минут. Зазор клапанов 0,20-0,40 мм. Холодный двигатель.",
     )
     original = make_applicable_result(operation_hit)
     operation_source = original.sources[0]
@@ -292,7 +292,8 @@ def test_f01_complete_conflict_explanation_is_accepted():
     )
     answer = (
         "РЭ разрешает менее чем через 15 минут, РК — не ранее чем через 15 минут. "
-        "Диапазоны 0,20-0,40 и 0,20-0,35 также конфликтуют; обратитесь к производителю. "
+        "Диапазоны 0,20-0,40 и 0,20-0,35 относятся к проверкам после проворачивания "
+        "в разных разделах, а не к одной норме регулировки; обратитесь к производителю. "
         "Работа только на холодном двигателе."
     )
     result = original.model_copy(
@@ -427,14 +428,15 @@ def test_f01_conflict_ranges_from_same_chunk_are_rejected():
     hit = make_hit(
         text=(
             "РЭ: менее чем через 15 минут. РК: не ранее чем через 15 минут. "
-            "Диапазоны 0,20-0,40 мм и 0,20-0,35 мм. Холодный двигатель."
+            "Зазоры клапанов 0,20-0,40 мм и 0,20-0,35 мм. Холодный двигатель."
         )
     )
     original = make_applicable_result(hit)
     source = original.sources[0]
     answer = (
         "РЭ разрешает менее чем через 15 минут, РК — не ранее чем через 15 минут. "
-        "Диапазоны 0,20-0,40 и 0,20-0,35 конфликтуют; обратитесь к производителю. "
+        "Диапазоны 0,20-0,40 и 0,20-0,35 относятся к проверкам после проворачивания; "
+        "обратитесь к производителю. "
         "Работа только на холодном двигателе."
     )
     result = original.model_copy(
@@ -458,7 +460,7 @@ def test_f01_conflict_ranges_from_same_chunk_are_rejected():
             anomaly_type="F01",
         )
 
-    assert str(error.value) == "valve_conflict_sources_incomplete"
+    assert str(error.value) == "missing_independent_conflict_source"
 
 
 def test_insufficient_applicability_preserves_validated_evidence_sources():

@@ -78,7 +78,7 @@ def test_no_candidates_exhausts_fixed_filtered_attempts():
         assert [request.query for request in harness.retrieval.requests] == [
             "Дизельная топливоподача",
             "Дизельная топливоподача Резкий стук и дымный выхлоп",
-            "F08 Дизельная топливоподача топливная аппаратура форсунки топливный насос впрыск",
+            "проверка регулировка угла опережения впрыска по установочным меткам",
         ]
         assert all(
             request.engine_model == "ЯМЗ-236М2"
@@ -201,5 +201,6 @@ def test_urgency_uses_f_code_and_limited_score_increase(code, score, expected, a
     )
 
     assert urgency == expected
-    assert f"raise_one_step_at_0.85={str(adjusted).lower()}" in reason
+    assert f"Повышение на одну ступень применено: {'да' if adjusted else 'нет'}" in reason
+    assert f"Оценка отклонения: {score:.2f}" in reason
     assert "Это рекомендация, а не запрет эксплуатации" in reason

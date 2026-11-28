@@ -15,6 +15,7 @@ from backend.models import (
     CreateDraftRequest,
     DiagnosticRequest,
     DraftResponse,
+    InspectionResultRequest,
     MessageRequest,
     MessageResponse,
     SessionSnapshot,
@@ -164,6 +165,17 @@ def create_app(service: ApplicationService | None = None) -> FastAPI:
     ) -> MessageResponse:
         return await service.send_message(
             conversation_id, payload.text, payload.expected_revision
+        )
+
+    @app.post(
+        "/api/conversations/{conversation_id}/inspection-result",
+        response_model=SessionSnapshot,
+    )
+    async def record_inspection_result(
+        conversation_id: str, payload: InspectionResultRequest
+    ) -> SessionSnapshot:
+        return await service.record_inspection_result(
+            conversation_id, payload.result, payload.expected_revision
         )
 
     @app.post(

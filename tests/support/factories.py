@@ -115,16 +115,16 @@ def make_applicable_result(hit: RetrievalHit) -> AgentResult:
         chunk_id=hit.chunk_id,
         quote=hit.text,
     )
-    conclusion = "Отклонение топливоподачи; требуется дефектовка."
-    procedure = "Проверить топливную аппаратуру."
+    conclusion = "Возможное отклонение узла; требуется проверка по руководству."
+    procedure = "Проверить узел по руководству."
     work = "Выполнить проверку по руководству."
     return AgentResult(
         outcome="answer",
         verdict="applicable",
         answer="Отклонение подтверждено, применимая процедура найдена.",
         applicability=ApplicabilityAssessment(
-            node="Топливная аппаратура",
-            symptom="Отклонение топливоподачи",
+            node=hit.text,
+            symptom="Отклонение по данным проверки",
             action=procedure,
             engine_model=hit.engine_models[0],
             direct_procedure=True,

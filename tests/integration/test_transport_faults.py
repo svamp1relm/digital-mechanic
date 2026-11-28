@@ -111,6 +111,23 @@ async def test_toir_transport_faults_do_not_create_ticket_number(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("status_code", [400, 404])
+async def test_toir_explicit_rejection_is_not_an_unknown_outcome(monkeypatch, status_code):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, json={"detail": "rejected"}, request=request)
+
+    install_transport(monkeypatch, handler)
+    gateway = HttpTicketGateway("http://mock-toir.test")
+
+    with pytest.raises(AppError) as error:
+        await gateway.submit({"vehicle_id": VEHICLE_ID})
+
+    assert error.value.status_code == 422
+    assert error.value.code == "TOIR_REJECTED"
+    assert error.value.retryable is False
+
+
+@pytest.mark.anyio
 async def test_toir_transport_accepts_only_confirmed_creation(monkeypatch):
     payloads = []
 

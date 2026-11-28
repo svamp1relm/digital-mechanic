@@ -12,6 +12,13 @@ data/
 source_materials/
 .tools/
 007_хакатон_ИИ.zip
+# Исходные тексты задачи, PDF, шаблоны и расшифровки остаются только локально
+/*.pdf
+/*.xlsx
+/0[0-6]_*.md
+/zadacha-cifrovoy-mehanik.md
+/Расшифровка записей.md
+/вебинар *.txt
 .env
 .env.*
 !.env.example

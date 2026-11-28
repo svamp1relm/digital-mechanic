@@ -115,4 +115,77 @@ describe('MockApi', () => {
       expected_revision: 2,
     });
   });
+
+  it('блокирует только angle-draft при совпадении и восстанавливает доступ без смены revision', async () => {
+    const api = new MockApi({ delay: 0 });
+    const created = await api.createConversation('M333YK47');
+    await api.runDiagnostic(created.conversation_id, 'S-0005', 0);
+    await expect(
+      api.recordInspectionResult(created.conversation_id, 'matches', 0),
+    ).rejects.toMatchObject({ code: 'STALE_SESSION' });
+
+    const matches = await api.recordInspectionResult(created.conversation_id, 'matches', 1);
+    expect(matches).toMatchObject({
+      revision: 1,
+      inspection_result: 'matches',
+      can_create_draft: false,
+      state: 'EVIDENCE_READY',
+    });
+    expect(matches.diagnostic).toMatchObject({ status: 'anomaly', anomaly_type: 'F08' });
+    await expect(api.createDraft(created.conversation_id, 1)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    });
+
+    const mismatch = await api.recordInspectionResult(created.conversation_id, 'mismatch', 1);
+    expect(mismatch).toMatchObject({ revision: 1, can_create_draft: true });
+    const angleDraft = await api.createDraft(created.conversation_id, 1);
+    expect(angleDraft.draft.references).toHaveLength(2);
+    expect(angleDraft.draft.references.every(
+      (reference) => reference.document === '236.01.01 РК' && reference.page === 255,
+    )).toBe(true);
+
+    const otherCreated = await api.createConversation('M333YK47');
+    await api.runDiagnostic(otherCreated.conversation_id, 'S-0005-other', 0);
+    const otherMatches = await api.recordInspectionResult(otherCreated.conversation_id, 'matches', 1);
+    expect(otherMatches.can_create_draft).toBe(true);
+    await expect(api.createDraft(otherCreated.conversation_id, 1)).resolves.toMatchObject({
+      draft: { operations: ['Проверить форсунки и уплотнительные шайбы корпусов распылителей.'] },
+    });
+  });
+
+  it('не позволяет осмотру обойти доказательства, подтверждение и блокировку после submit', async () => {
+    const api = new MockApi({ delay: 0 });
+    const missingCreated = await api.createConversation('M333YK47');
+    const missing = await api.runDiagnostic(missingCreated.conversation_id, 'S-0005-missing', 0);
+    const inspectedMissing = await api.recordInspectionResult(missingCreated.conversation_id, 'mismatch', 1);
+    expect(inspectedMissing.can_create_draft).toBe(false);
+    await expect(api.createDraft(missingCreated.conversation_id, 1)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    });
+    expect(missing.revision).toBe(1);
+
+    const created = await api.createConversation('M333YK47');
+    await api.runDiagnostic(created.conversation_id, 'S-0005', 0);
+    await api.recordInspectionResult(created.conversation_id, 'mismatch', 1);
+    const drafted = await api.createDraft(created.conversation_id, 1);
+    await expect(
+      api.submitDraft(created.conversation_id, drafted.draft.draft_id, 2, false),
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+    await expect(
+      api.recordInspectionResult(created.conversation_id, 'matches', 2),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    await api.submitDraft(created.conversation_id, drafted.draft.draft_id, 2, true);
+    await expect(
+      api.recordInspectionResult(created.conversation_id, 'matches', 2),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    const next = await api.runDiagnostic(created.conversation_id, 'S-0006', 2);
+    expect(next).toMatchObject({
+      state: 'NORMAL',
+      revision: 3,
+      inspection_result: null,
+      active_draft: null,
+      ticket_number: null,
+    });
+  });
 });

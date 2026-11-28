@@ -20,14 +20,38 @@ const diagnosticSources: SourceRef[] = [
   {
     document: manual,
     page: 117,
-    quote: 'Посторонний шум в области привода ГРМ требует проверки натяжения цепи и состояния успокоителя.',
+    quote: 'Посторонний шум сцепления требует проверки выжимного подшипника и привода выключения.',
     chunk_id: 'zmz409-p117-c2',
   },
   {
     document: manual,
     page: 118,
-    quote: 'Проверьте натяжитель цепи и зазоры клапанного механизма перед разборкой узла.',
+    quote: 'Проверьте свободный ход педали и состояние нажимного диска перед разборкой узла.',
     chunk_id: 'zmz409-p118-c1',
+  },
+];
+
+const timingMarkSources: SourceRef[] = [
+  {
+    document: '236.01.01 РК',
+    page: 255,
+    quote: '5.12.1 Установка топливного насоса на двигатель и регулировка угла опережения впрыскивания топлива.',
+    chunk_id: 'yamz236-repair-p255-c0',
+  },
+  {
+    document: '236.01.01 РК',
+    page: 255,
+    quote: 'Метка Е на муфте должна находиться в зоне указателя начала подачи топлива.',
+    chunk_id: 'yamz236-repair-p255-c0',
+  },
+];
+
+const injectorSources: SourceRef[] = [
+  {
+    document: '236.01.01 РК',
+    page: 255,
+    quote: 'Перед установкой форсунок проверьте уплотнительные шайбы корпусов распылителей.',
+    chunk_id: 'yamz236-repair-p255-c0',
   },
 ];
 
@@ -68,6 +92,20 @@ export const mockVehicles: Vehicle[] = [
     engine_model: 'ЗМЗ-409',
     checks: checks('patriot'),
   },
+  {
+    vehicle_id: 'M333YK47',
+    label: 'МАЗ МАЗ-5337 · Г-102',
+    model: 'МАЗ-5337',
+    engine_model: 'ЯМЗ-236М2',
+    fuel: 'дизель',
+    checks: [
+      { session_id: 'S-0004', checked_at: '2026-10-08T07:20:00+03:00' },
+      { session_id: 'S-0005', checked_at: '2026-10-29T15:20:00+03:00' },
+      { session_id: 'S-0005-other', checked_at: '2026-10-29T15:25:00+03:00' },
+      { session_id: 'S-0005-missing', checked_at: '2026-10-29T15:30:00+03:00' },
+      { session_id: 'S-0006', checked_at: '2026-11-19T14:50:00+03:00' },
+    ],
+  },
 ];
 
 function clone<T>(value: T): T {
@@ -78,20 +116,45 @@ function baseDiagnostic(): DiagnosticView {
   return {
     status: 'anomaly',
     anomaly_type: 'F06',
-    anomaly_title: 'Повышенный шум привода ГРМ',
+    anomaly_title: 'Шум сцепления',
     anomaly_score: 0.91,
     confidence: 0.94,
     signal_quality: 'good',
-    description: 'Спектр содержит устойчивую составляющую, характерную для механического шума привода ГРМ.',
+    description: 'Спектр содержит устойчивую составляющую, характерную для механического шума сцепления.',
     model_version: 'acoustic-mock-1.0',
   };
+}
+
+function isAngleAdjustment(session: SessionSnapshot): boolean {
+  const normalized = [
+    session.explanation ?? '',
+    ...session.sources.map((source) => source.quote ?? ''),
+    ...(session.active_draft?.operations ?? []),
+  ].join(' ').toLocaleLowerCase('ru-RU').replaceAll('ё', 'е');
+  const injectionTiming = normalized.includes('впрыск')
+    && ['опереж', 'ранн', 'поздн'].some((marker) => normalized.includes(marker));
+  const valveTiming = ['грм', 'газораспредел'].some((marker) => normalized.includes(marker))
+    && ['фаз', 'метк'].some((marker) => normalized.includes(marker));
+  const injectionMarks = normalized.includes('метк')
+    && ['впрыск', 'тнвд', 'топливн'].some((marker) => normalized.includes(marker));
+  const adjustmentAction = [
+    'провер', 'регул', 'настро', 'установ', 'совмест', 'выстав',
+    'коррект', 'восстанов', 'свер', 'контрол',
+  ].some((marker) => normalized.includes(marker));
+  return (injectionTiming || valveTiming || injectionMarks) && adjustmentAction;
+}
+
+function canCreateDraft(session: SessionSnapshot): boolean {
+  return session.state === 'EVIDENCE_READY'
+    && session.sources.length > 0
+    && !(session.inspection_result === 'matches' && isAngleAdjustment(session));
 }
 
 function resultForCheck(sessionId: string, vehicle: Vehicle): Pick<
   SessionSnapshot,
   'state' | 'diagnostic' | 'explanation' | 'sources' | 'decision_reasons' | 'can_create_draft'
 > {
-  if (sessionId.endsWith('-normal')) {
+  if (sessionId.endsWith('-normal') || (vehicle.vehicle_id === 'M333YK47' && ['S-0004', 'S-0006'].includes(sessionId))) {
     return {
       state: 'NORMAL',
       diagnostic: {
@@ -107,6 +170,41 @@ function resultForCheck(sessionId: string, vehicle: Vehicle): Pick<
       sources: [],
       decision_reasons: ['Политика нормы: признаки неисправности не подтверждены.'],
       can_create_draft: false,
+    };
+  }
+
+  if (vehicle.engine_model === 'ЯМЗ-236М2' && ['S-0005', 'S-0005-other', 'S-0005-missing'].includes(sessionId)) {
+    const diagnostic: DiagnosticView = {
+      ...baseDiagnostic(),
+      anomaly_type: 'F08',
+      anomaly_title: 'Дизельная топливоподача',
+      anomaly_score: 0.76,
+      confidence: 0.73,
+      description: 'Жёсткая работа с резким стуком в цилиндрах, дымный выхлоп',
+    };
+    if (sessionId === 'S-0005-missing') {
+      return {
+        state: 'EVIDENCE_MISSING',
+        diagnostic,
+        explanation: 'Применимая процедура для двигателя ЯМЗ-236М2 не найдена. Осмотр не заменяет доказательства из руководства.',
+        sources: [],
+        decision_reasons: ['Нет подтверждённой применимой процедуры для этого двигателя.'],
+        can_create_draft: false,
+      };
+    }
+    const angle = sessionId === 'S-0005';
+    return {
+      state: 'EVIDENCE_READY',
+      diagnostic,
+      explanation: angle
+        ? 'Проверьте и отрегулируйте угол опережения впрыска по установочным меткам после отдельного осмотра.'
+        : 'Проверьте форсунки и уплотнительные шайбы по руководству.',
+      sources: clone(angle ? timingMarkSources : injectorSources),
+      decision_reasons: [
+        'Отклонение F08 подтверждено с достаточной уверенностью.',
+        'Найдена применимая процедура для двигателя ЯМЗ-236М2.',
+      ],
+      can_create_draft: true,
     };
   }
 
@@ -138,7 +236,7 @@ function resultForCheck(sessionId: string, vehicle: Vehicle): Pick<
         anomaly_score: 0.68,
         confidence: 0.42,
         signal_quality: 'warning',
-        description: 'Есть признаки шума ГРМ, но уровень помех не позволяет надёжно подтвердить отклонение.',
+        description: 'Есть признаки шума сцепления, но уровень помех не позволяет надёжно подтвердить отклонение.',
       },
       explanation: 'Отклонение не подтверждено с достаточной уверенностью. Проведите повторную акустическую проверку в менее шумных условиях.',
       sources: [],
@@ -161,7 +259,7 @@ function resultForCheck(sessionId: string, vehicle: Vehicle): Pick<
   return {
     state: 'EVIDENCE_READY',
     diagnostic: baseDiagnostic(),
-    explanation: 'Обнаружен вероятный повышенный шум привода ГРМ. До разборки проверьте натяжение цепи, состояние успокоителя и клапанные зазоры. Без осмотра нельзя утверждать, что деталь уже повреждена.',
+    explanation: 'Обнаружен вероятный шум сцепления. До разборки проверьте выжимной подшипник, свободный ход педали и нажимной диск. Без осмотра нельзя утверждать, что деталь уже повреждена.',
     sources: clone(diagnosticSources),
     decision_reasons: [
       'Отклонение подтверждено с достаточной уверенностью.',
@@ -174,6 +272,21 @@ function resultForCheck(sessionId: string, vehicle: Vehicle): Pick<
 
 function makeDraft(session: SessionSnapshot): TicketDraftView {
   const diagnostic = session.diagnostic ?? baseDiagnostic();
+  const fuelProcedure = diagnostic.anomaly_type === 'F08';
+  const angleProcedure = fuelProcedure && isAngleAdjustment(session);
+  const conclusion = angleProcedure
+    ? 'Возможно нарушение установки угла опережения впрыска; требуется регулировка по установочным меткам.'
+    : fuelProcedure
+      ? 'Возможно нарушение работы форсунок; требуется проверка по руководству.'
+      : 'По результатам акустической проверки выявлен шум сцепления. Требуется проверка выжимного подшипника, привода выключения и нажимного диска по руководству.';
+  const operations = angleProcedure
+    ? ['Проверить угол опережения впрыска по положению метки Е на муфте и отрегулировать его по п. 5.12.1 РК.']
+    : fuelProcedure
+      ? ['Проверить форсунки и уплотнительные шайбы корпусов распылителей.']
+      : [
+        'Проверить выжимной подшипник и привод выключения сцепления.',
+        'Измерить свободный ход педали и осмотреть нажимной диск.',
+      ];
   return {
     draft_id: `draft-${session.conversation_id}-${session.revision + 1}`,
     revision: session.revision + 1,
@@ -181,18 +294,17 @@ function makeDraft(session: SessionSnapshot): TicketDraftView {
     vehicle: clone(session.vehicle),
     session_id: session.session_id ?? '',
     anomaly_type: diagnostic.anomaly_type ?? 'F06',
-    anomaly_title: diagnostic.anomaly_title ?? 'Повышенный шум привода ГРМ',
-    conclusion: 'По результатам акустической проверки выявлен повышенный шум привода ГРМ. Требуется проверка натяжения цепи, успокоителя и клапанных зазоров по руководству.',
+    anomaly_title: diagnostic.anomaly_title ?? 'Шум сцепления',
+    conclusion,
     proposed_urgency: 'high',
     urgency: 'high',
     urgency_overridden: false,
-    urgency_reason: 'Высокий приоритет: выраженное отклонение и риск дальнейшего повреждения привода ГРМ.',
-    operations: [
-      'Проверить натяжение цепи и состояние натяжителя.',
-      'Осмотреть успокоитель и проверить зазоры клапанного механизма.',
-    ],
+    urgency_reason: fuelProcedure
+      ? 'Высокий приоритет: отклонение дизельной топливоподачи требует проверки.'
+      : 'Высокий приоритет: выраженное отклонение и риск дальнейшего повреждения сцепления.',
+    operations,
     spare_parts: [],
-    references: clone(diagnosticSources),
+    references: clone(session.sources),
   };
 }
 
@@ -286,7 +398,9 @@ export class MockApi implements ConversationApi {
       warnings: [],
       can_create_draft: false,
       active_draft: null,
+      submit_outcome_unknown: false,
       ticket_number: null,
+      inspection_result: null,
     };
     this.sessions.set(conversationId, session);
     return clone(session);
@@ -333,7 +447,9 @@ export class MockApi implements ConversationApi {
         ? ['Score — лексическое покрытие [0, 1], а не confidence; порог 0.50 только отбирает кандидатов.']
         : [],
       active_draft: null,
+      submit_outcome_unknown: false,
       ticket_number: null,
+      inspection_result: null,
     };
     this.sessions.set(conversationId, updated);
     return clone(updated);
@@ -353,14 +469,25 @@ export class MockApi implements ConversationApi {
       throw new ApiError('LLM_UNAVAILABLE', 'Сервис ответов временно недоступен. Вопрос не потерян — отправьте его ещё раз.', 503, true);
     }
     const noAnswer = /не найд|нет ответа|стоимость|цена/i.test(text);
+    const glossary = /\bocr\b/i.test(text);
+    const anomalyCode = current.diagnostic?.anomaly_type;
+    const answer = noAnswer
+      ? 'Ответ не найден в доступном индексе для выбранного двигателя. Для уточнения рекомендована дефектовка; чужие руководства не используются.'
+      : glossary
+        ? 'OCR (Optical Character Recognition) — распознавание текста со сканов и изображений. Это общее пояснение, а не цитата из руководства.'
+        : anomalyCode === 'F06'
+          ? `Для двигателя ${current.vehicle.engine_model} проверьте выжимной подшипник, свободный ход педали и привод выключения сцепления. Это отдельный поиск по вашему вопросу и текущей аномалии.`
+          : anomalyCode === 'F14'
+            ? `Для двигателя ${current.vehicle.engine_model} проверьте цепь ГРМ, натяжитель и успокоитель. Это отдельный поиск по вашему вопросу и текущей аномалии.`
+            : `Для двигателя ${current.vehicle.engine_model} проверьте узел «${current.diagnostic?.anomaly_title ?? 'выявленного отклонения'}» по найденному фрагменту руководства. Это отдельный поиск по вашему вопросу и текущей аномалии.`;
     return {
       message_id: `message-${++this.messageSequence}`,
-      answer: noAnswer
-        ? 'Ответ не найден в доступном индексе. Для уточнения рекомендована дефектовка; я не буду использовать сведения из чужих руководств.'
-        : `Для двигателя ${current.vehicle.engine_model} начните с проверки натяжителя и успокоителя цепи. Это отдельный поиск по вашему вопросу, а не источник диагностического заключения.`,
-      sources: noAnswer
+      answer,
+      sources: noAnswer || glossary
         ? []
-        : [{ document: manual, page: 119, quote: null, chunk_id: 'zmz409-p119-c3' }],
+        : anomalyCode === 'F08'
+          ? clone(current.sources)
+          : [{ document: manual, page: 119, quote: null, chunk_id: 'zmz409-p119-c3' }],
       session: clone(current),
     };
   }
@@ -373,8 +500,11 @@ export class MockApi implements ConversationApi {
     const current = this.session(conversationId);
     if (this.takeFault('stale-draft')) current.revision += 1;
     this.assertRevision(current, expectedRevision);
-    if (current.state !== 'EVIDENCE_READY' || !current.can_create_draft) {
-      throw new ApiError('INVALID_STATE', 'Сейчас создание проекта недоступно.', 409);
+    if (!canCreateDraft(current)) {
+      const message = current.inspection_result === 'matches' && isAngleAdjustment(current)
+        ? 'Метки совпали. Заявка на регулировку угла не создаётся; продолжите диагностику по другим причинам.'
+        : 'Сейчас создание проекта недоступно.';
+      throw new ApiError('INVALID_STATE', message, 409);
     }
     const draft = makeDraft(current);
     const updated: SessionSnapshot = {
@@ -383,9 +513,39 @@ export class MockApi implements ConversationApi {
       revision: draft.revision,
       can_create_draft: false,
       active_draft: draft,
+      submit_outcome_unknown: false,
     };
     this.sessions.set(conversationId, updated);
     return { draft: clone(draft), session: clone(updated) };
+  }
+
+  async recordInspectionResult(
+    conversationId: string,
+    result: 'matches' | 'mismatch',
+    expectedRevision: number,
+  ): Promise<SessionSnapshot> {
+    this.record('POST', `/conversations/${conversationId}/inspection-result`, {
+      result,
+      expected_revision: expectedRevision,
+    });
+    await this.wait();
+    const current = this.session(conversationId);
+    this.assertRevision(current, expectedRevision);
+    if (
+      current.vehicle.engine_model !== 'ЯМЗ-236М2'
+      || current.diagnostic?.anomaly_type !== 'F08'
+      || !['EVIDENCE_READY', 'EVIDENCE_MISSING'].includes(current.state)
+    ) {
+      throw new ApiError('INVALID_STATE', 'Осмотр установочных меток доступен только для F08 на ЯМЗ-236М2.', 409);
+    }
+    if (current.active_draft || current.ticket_number) {
+      throw new ApiError('INVALID_STATE', 'Результат осмотра нельзя изменить после создания проекта.', 409);
+    }
+    if (current.inspection_result === result) return clone(current);
+    const updated: SessionSnapshot = { ...current, inspection_result: result };
+    updated.can_create_draft = canCreateDraft(updated);
+    this.sessions.set(conversationId, updated);
+    return clone(updated);
   }
 
   async updateUrgency(
@@ -442,6 +602,8 @@ export class MockApi implements ConversationApi {
       'submit-accepted-network',
       'submit-unknown-network',
       'submit-toir-timeout',
+      'submit-toir-bad-response',
+      'submit-backend-bad-response',
     );
     if (fault === 'stale-submit') {
       current.revision += 1;
@@ -451,9 +613,14 @@ export class MockApi implements ConversationApi {
     if (current.state !== 'DRAFT_READY' || current.active_draft?.draft_id !== draftId) {
       throw new ApiError('INVALID_STATE', 'Проект больше не доступен для отправки.', 409);
     }
+    if (fault && ['submit-unknown-network', 'submit-toir-timeout', 'submit-toir-bad-response', 'submit-backend-bad-response'].includes(fault)) {
+      current.submit_outcome_unknown = true;
+      this.sessions.set(conversationId, current);
+    }
     if (fault === 'submit-accepted-network') {
       current.state = 'SUBMITTED';
       current.ticket_number = 'TOIR-2026-0042';
+      current.submit_outcome_unknown = false;
       this.sessions.set(conversationId, current);
       throw new ApiError('NETWORK_ERROR', 'Связь оборвалась после отправки. Проверяем сохранённый результат.', 0, true);
     }
@@ -463,8 +630,15 @@ export class MockApi implements ConversationApi {
     if (fault === 'submit-toir-timeout') {
       throw new ApiError('TOIR_TIMEOUT', 'ТОиР не ответила вовремя. Проверяем актуальное состояние без повторной отправки.', 504, true);
     }
+    if (fault === 'submit-toir-bad-response') {
+      throw new ApiError('TOIR_BAD_RESPONSE', 'ТОиР вернула нечитаемый ответ. Исход отправки неизвестен.', 502, true);
+    }
+    if (fault === 'submit-backend-bad-response') {
+      throw new ApiError('BACKEND_BAD_RESPONSE', 'Сервер вернул нечитаемый ответ. Исход отправки неизвестен.', 502, true);
+    }
     current.state = 'SUBMITTED';
     current.ticket_number = 'TOIR-2026-0042';
+    current.submit_outcome_unknown = false;
     this.sessions.set(conversationId, current);
     return {
       ticket_number: current.ticket_number,

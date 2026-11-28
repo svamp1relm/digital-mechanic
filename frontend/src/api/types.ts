@@ -73,7 +73,9 @@ export interface SessionSnapshot {
   warnings: string[];
   can_create_draft: boolean;
   active_draft: TicketDraftView | null;
+  submit_outcome_unknown: boolean;
   ticket_number: string | null;
+  inspection_result: 'matches' | 'mismatch' | null;
 }
 
 export interface MessageResponse {
@@ -111,6 +113,8 @@ export type MockFault =
   | 'submit-accepted-network'
   | 'submit-unknown-network'
   | 'submit-toir-timeout'
+  | 'submit-toir-bad-response'
+  | 'submit-backend-bad-response'
   | 'session-lost';
 
 export interface ApiCall {
@@ -134,6 +138,11 @@ export interface ConversationApi {
     expectedRevision: number,
   ): Promise<MessageResponse>;
   createDraft(conversationId: string, expectedRevision: number): Promise<DraftResponse>;
+  recordInspectionResult(
+    conversationId: string,
+    result: 'matches' | 'mismatch',
+    expectedRevision: number,
+  ): Promise<SessionSnapshot>;
   updateUrgency(
     conversationId: string,
     draftId: string,

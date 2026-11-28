@@ -5,7 +5,7 @@
 
 ## 1. Внешний контракт
 
-- Base URL: `http://127.0.0.1:8001` (меняется через `MOCK_ML_URL`).
+- Base URL: `http://127.0.0.1:8011` (меняется через `MOCK_ML_URL`).
 - `POST /diagnose`.
 - Health: `GET /health`.
 - OpenAPI: `stubs/openapi_ml.json`.

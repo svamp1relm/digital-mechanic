@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 
 import pytest
 
+from agent.models import SourceRef as AgentSourceRef
 from backend.models import Diagnostic
 from backend.policy import DiagnosticSearchPolicy
 from backend.questions import chat_retrieval_queries
@@ -23,6 +24,7 @@ from rag.golden import evaluate_golden_set, load_golden_set
 from rag.models import RetrievalRequest, SourceRef, make_chunk_id, normalize_quote
 from rag.service import CANDIDATE_THRESHOLD, IndexedRAGService
 from rag.validation import SourceValidator
+from tests.support.factories import make_applicable_result
 from tests.support.real_services import REAL_INDEX_PATH, ROOT
 
 EXPECTED_DOCUMENTS = {
@@ -400,7 +402,7 @@ async def test_f01_diagnostic_merge_preserves_both_conflict_sources(
     diagnostic = Diagnostic.model_validate(
         {key: value for key, value in raw.items() if key in Diagnostic.model_fields}
     )
-    queries = DiagnosticSearchPolicy.queries(diagnostic)
+    queries = DiagnosticSearchPolicy.queries(diagnostic, vehicle["engine_model"])
     adapter = IndexedRAGAdapter(index_path, service=real_service)
     responses = []
     for query in queries:
@@ -439,7 +441,7 @@ async def test_procedure_suggestion_chat_retrieval_finds_complete_valve_procedur
     )
     adapter = IndexedRAGAdapter(index_path, service=real_service)
     responses = []
-    for query in chat_retrieval_queries(question):
+    for query in chat_retrieval_queries(question, "ЯМЗ-236М2"):
         response = await adapter.search(
             query,
             "ЯМЗ-236М2",
@@ -453,7 +455,7 @@ async def test_procedure_suggestion_chat_retrieval_finds_complete_valve_procedur
     merged = merge_chat_responses(tuple(responses))
     pages = {(hit.document, hit.page) for hit in merged.hits}
 
-    assert len(chat_retrieval_queries(question)) == 2
+    assert len(chat_retrieval_queries(question, "ЯМЗ-236М2")) == 2
     assert {
         ("236-3902150-Б РЭ", 31),
         ("236.01.01 РК", 269),
@@ -489,7 +491,7 @@ async def test_procedure_chat_merge_preserves_relevant_pages_for_every_engine(
     adapter = IndexedRAGAdapter(index_path, service=real_service)
     for engine_model, (case, (doc_id, page)) in cases.items():
         responses = []
-        for query in chat_retrieval_queries(case["query"]):
+        for query in chat_retrieval_queries(case["query"], engine_model):
             response = await adapter.search(
                 query,
                 engine_model,
@@ -519,7 +521,7 @@ async def test_belt_suggestion_chat_retrieval_finds_tension_procedure(
     )
     adapter = IndexedRAGAdapter(index_path, service=real_service)
     responses = []
-    for query in chat_retrieval_queries(question):
+    for query in chat_retrieval_queries(question, "ЯМЗ-236М2"):
         response = await adapter.search(
             query,
             "ЯМЗ-236М2",
@@ -575,7 +577,7 @@ async def test_conflict_chat_retrieval_preserves_all_required_sources(
 ):
     adapter = IndexedRAGAdapter(index_path, service=real_service)
     responses = []
-    for query in chat_retrieval_queries(question):
+    for query in chat_retrieval_queries(question, "ЯМЗ-236М2"):
         response = await adapter.search(
             query,
             "ЯМЗ-236М2",
@@ -590,6 +592,59 @@ async def test_conflict_chat_retrieval_preserves_all_required_sources(
     merged = merge_chat_responses(tuple(responses))
     pages = {(hit.document, hit.page) for hit in merged.hits}
 
-    assert len(chat_retrieval_queries(question)) == 2
+    assert len(chat_retrieval_queries(question, "ЯМЗ-236М2")) == 2
     assert expected_pages <= pages
     assert all("ЯМЗ-236М2" in hit.engine_models for hit in merged.hits)
+
+
+def test_golden_agent_evaluation_checks_actual_answer_facts_verdict_and_sources(real_service):
+    case = load_golden_set()["cases"][0]
+    response = real_service.retrieve(
+        RetrievalRequest(
+            query=case["query"],
+            engine_model=case["engine_model"],
+            vehicle_id="golden-agent-evaluation",
+            limit=case["top_k"],
+        )
+    )
+    evidence = case["evidence"][0]
+    hit = next(
+        hit
+        for hit in response.hits
+        if hit.page == evidence["page"]
+        and normalize_quote(evidence["quote"]) in normalize_quote(hit.text)
+    )
+    result = make_applicable_result(hit).model_copy(
+        update={
+            "answer": case["required_facts"][0],
+            "sources": (
+                AgentSourceRef(
+                    document=hit.document,
+                    page=hit.page,
+                    chunk_id=hit.chunk_id,
+                    quote=evidence["quote"],
+                ),
+            ),
+        }
+    )
+
+    report = evaluate_golden_set(
+        real_service,
+        load_golden_set(),
+        agent_results={case["case_id"]: result},
+        agent_model="controlled-test",
+    )
+
+    agent_case = report["cases"][0]["agent"]
+    assert agent_case["agent_pass"] is True
+    assert report["agent_evaluation"]["case_count"] == 1
+    assert report["agent_evaluation"]["passed_cases"] == 1
+
+    incomplete = result.model_copy(update={"answer": "Неполный ответ."})
+    report = evaluate_golden_set(
+        real_service,
+        load_golden_set(),
+        agent_results={case["case_id"]: incomplete},
+    )
+    assert report["cases"][0]["agent"]["missing_required_facts"] == case["required_facts"]
+    assert report["cases"][0]["agent"]["agent_pass"] is False

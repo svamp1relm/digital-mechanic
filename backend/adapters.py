@@ -175,8 +175,8 @@ class MockRetrievalService:
                 RetrievalHit(
                     chunk_id=f"mock-{engine_model}-1",
                     text=(
-                        f"Для двигателя {engine_model} проверьте указанный узел и выполните "
-                        "ремонт по процедуре руководства."
+                        f"Для двигателя {engine_model} проверьте указанный узел: {query}. "
+                        "Выполните ремонт по процедуре руководства."
                     ),
                     document=document,
                     page=1,
@@ -274,6 +274,12 @@ class HttpTicketGateway:
         if response.status_code == 422:
             raise AppError(
                 422, "TICKET_VALIDATION_FAILED", "ТОиР отклонила схему заявки."
+            )
+        if response.status_code in {400, 404}:
+            raise AppError(
+                422,
+                "TOIR_REJECTED",
+                "ТОиР отклонила заявку до её создания; неизвестного исхода нет.",
             )
         if response.status_code != 201:
             raise AppError(

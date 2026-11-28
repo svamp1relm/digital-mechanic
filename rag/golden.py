@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agent.models import AgentResult
 from .models import RetrievalRequest, SourceRef, normalize_quote
 from .service import IndexedRAGService
 from .validation import SourceValidator
@@ -21,9 +23,78 @@ def load_golden_set(path: str | Path = DEFAULT_GOLDEN_SET) -> dict[str, Any]:
     return golden_set
 
 
+def load_agent_results(path: str | Path) -> dict[str, AgentResult]:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("agent results must be a JSON object keyed by case_id")
+    return {
+        case_id: AgentResult.model_validate(result)
+        for case_id, result in raw.items()
+    }
+
+
+def _evaluate_agent_case(
+    case: dict[str, Any],
+    result: AgentResult | None,
+    response,
+    validator: SourceValidator,
+) -> dict[str, Any]:
+    if result is None:
+        return {"evaluated": False, "agent_pass": None}
+    normalized_answer = normalize_quote(result.answer).casefold()
+    missing_facts = [
+        fact
+        for fact in case["required_facts"]
+        if normalize_quote(fact).casefold() not in normalized_answer
+    ]
+    source_results = []
+    for source in result.sources:
+        reference = SourceRef(
+            document=source.document,
+            page=source.page,
+            chunk_id=source.chunk_id,
+            quote=source.quote,
+        )
+        validation = validator.validate_evidence_reference(
+            reference,
+            response,
+            engine_model=case["engine_model"],
+        )
+        source_results.append(
+            {
+                "chunk_id": source.chunk_id,
+                "document": source.document,
+                "page": source.page,
+                "valid": validation.valid,
+                "issues": sorted(validation.issue_codes),
+            }
+        )
+    no_answer = case["case_type"] == "no_answer"
+    references_valid = all(item["valid"] for item in source_results)
+    references_complete = (
+        not result.sources if no_answer else bool(result.sources) and references_valid
+    )
+    applicability_correct = result.verdict == case["expected_applicability"]
+    return {
+        "evaluated": True,
+        "answer": result.answer,
+        "verdict": result.verdict,
+        "missing_required_facts": missing_facts,
+        "applicability_correct": applicability_correct,
+        "references": source_results,
+        "references_valid": references_valid,
+        "agent_pass": (
+            not missing_facts and applicability_correct and references_complete
+        ),
+    }
+
+
 def evaluate_golden_set(
     service: IndexedRAGService,
     golden_set: dict[str, Any],
+    *,
+    agent_results: Mapping[str, AgentResult] | None = None,
+    agent_model: str | None = None,
 ) -> dict[str, Any]:
     validator = SourceValidator(service)
     documents = {
@@ -124,6 +195,16 @@ def evaluate_golden_set(
                 "fact_support": references_valid if case["evidence"] else None,
                 "declared_manual_semantic_support": case.get("manual_semantic_support"),
                 "retrieval_pass": retrieval_pass,
+                "agent": (
+                    _evaluate_agent_case(
+                        case,
+                        agent_results.get(case["case_id"]),
+                        response,
+                        validator,
+                    )
+                    if agent_results is not None
+                    else None
+                ),
                 "evidence": evidence_results,
                 "warnings": list(response.warnings),
                 "hits": [
@@ -146,6 +227,11 @@ def evaluate_golden_set(
         result["declared_manual_semantic_support"]
         for result in results
         if result["declared_manual_semantic_support"] is not None
+    ]
+    agent_cases = [
+        result["agent"]
+        for result in results
+        if result["agent"] is not None and result["agent"]["evaluated"]
     ]
     return {
         "golden_set_id": golden_set["golden_set_id"],
@@ -182,6 +268,35 @@ def evaluate_golden_set(
             "отдельной проверки; fact_support измеряет только точные факты/цитаты "
             "в возвращённых чанках."
         ),
+        **(
+            {
+                "agent_evaluation": {
+                    "model": agent_model,
+                    "index_build_id": service.index_build_id,
+                    "case_count": len(agent_cases),
+                    "passed_cases": sum(case["agent_pass"] for case in agent_cases),
+                    "pass_rate": (
+                        sum(case["agent_pass"] for case in agent_cases) / len(agent_cases)
+                        if agent_cases
+                        else None
+                    ),
+                    "fact_support_rate": (
+                        sum(not case["missing_required_facts"] for case in agent_cases)
+                        / len(agent_cases)
+                        if agent_cases
+                        else None
+                    ),
+                    "applicability_accuracy": (
+                        sum(case["applicability_correct"] for case in agent_cases)
+                        / len(agent_cases)
+                        if agent_cases
+                        else None
+                    ),
+                }
+            }
+            if agent_results is not None
+            else {}
+        ),
         "cases": results,
     }
 
@@ -191,10 +306,22 @@ def main() -> None:
     parser.add_argument("--index", type=Path, required=True)
     parser.add_argument("--golden-set", type=Path, default=DEFAULT_GOLDEN_SET)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--agent-results",
+        type=Path,
+        help="JSON object keyed by golden case_id with factual AgentResult values",
+    )
+    parser.add_argument("--agent-model")
     args = parser.parse_args()
     output = args.output or args.index / "golden_report.json"
     service = IndexedRAGService.from_directory(args.index)
-    report = evaluate_golden_set(service, load_golden_set(args.golden_set))
+    agent_results = load_agent_results(args.agent_results) if args.agent_results else None
+    report = evaluate_golden_set(
+        service,
+        load_golden_set(args.golden_set),
+        agent_results=agent_results,
+        agent_model=args.agent_model,
+    )
     output.write_text(
         json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         encoding="utf-8",

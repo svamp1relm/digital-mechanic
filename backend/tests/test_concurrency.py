@@ -176,6 +176,7 @@ async def test_uncertain_submit_preserves_draft_without_false_ticket_number():
     assert snapshot.revision == 2
     assert snapshot.ticket_number is None
     assert snapshot.active_draft == draft.draft
+    assert snapshot.submit_outcome_unknown is True
     assert len(tickets.submissions) == 1
     stored = harness.service._sessions[conversation_id].active_draft
     assert stored.submit_outcome_unknown is True

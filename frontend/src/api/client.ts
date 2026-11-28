@@ -101,6 +101,17 @@ export class BackendApi implements ConversationApi {
     });
   }
 
+  recordInspectionResult(
+    conversationId: string,
+    result: 'matches' | 'mismatch',
+    expectedRevision: number,
+  ): Promise<SessionSnapshot> {
+    return post(`/conversations/${encodeURIComponent(conversationId)}/inspection-result`, {
+      result,
+      expected_revision: expectedRevision,
+    });
+  }
+
   updateUrgency(
     conversationId: string,
     draftId: string,

@@ -28,23 +28,30 @@ def pressure_fixtures():
     wide = make_hit(
         chunk_id="pressure-wide",
         page=12,
-        text="Давление в масляной системе, кПа при номинальных оборотах 400-730 (4-7,3).",
+        text="Общая таблица: давление в масляной системе, кПа при номинальных оборотах 400-730 (4-7,3).",
     )
     safe = make_hit(
         chunk_id="pressure-safe",
         page=267,
         text="Давление масла 400-700 кПа (4-7 кгс/см2) при номинальной частоте.",
     )
-    return wide, safe
+    operation = make_hit(
+        chunk_id="pressure-operation",
+        document="236-3902150-Б РЭ",
+        page=19,
+        text="На прогретом двигателе давление масла 400-700 кПа (4-7 кгс/см2) при 2100 об/мин.",
+    )
+    return wide, safe, operation
 
 
 def test_pressure_conflict_requires_both_values_and_independent_sources():
-    wide, safe = pressure_fixtures()
-    retrieval = make_retrieval(hits=(wide, safe))
+    wide, safe, operation = pressure_fixtures()
+    retrieval = make_retrieval(hits=(wide, safe, operation))
     result = chat_result(
-        "Общий минимум 400 кПа. Конфликт: 400–730 кПа в таблице и "
-        "400–700 кПа при номинальной частоте; безопасное правило 400–700 кПа.",
-        (source(wide), source(safe)),
+        "В общей таблице указано 400–730 кПа; при номинальной частоте и на "
+        "прогретом двигателе — 400–700 кПа. Безопасное правило 400–700 кПа; "
+        "400 кПа — только нижняя граница этих диапазонов.",
+        (source(wide), source(safe), source(operation)),
     )
 
     EvidenceValidator().validate_chat(
@@ -68,12 +75,12 @@ def test_pressure_conflict_requires_both_values_and_independent_sources():
 
 
 def test_pressure_conflict_rejects_single_chunk_for_both_ranges():
-    wide, safe = pressure_fixtures()
+    wide, safe, operation = pressure_fixtures()
     combined = make_hit(
         chunk_id="combined",
         text="Давление 400-700 кПа и 400-730 кПа.",
     )
-    retrieval = make_retrieval(hits=(wide, safe, combined))
+    retrieval = make_retrieval(hits=(wide, safe, operation, combined))
     result = chat_result(
         "400–700 кПа и 400–730 кПа; минимум 400 кПа, безопасно 400–700 кПа.",
         (source(combined),),
@@ -152,12 +159,17 @@ def test_main_bearing_conflict_requires_torques_steps_and_team_rationale():
 
 
 def test_pressure_recovery_expands_exact_table_quote_to_unit_header():
-    wide, safe = pressure_fixtures()
-    retrieval = make_retrieval(hits=(wide, safe))
+    wide, safe, operation = pressure_fixtures()
+    retrieval = make_retrieval(hits=(wide, safe, operation))
     result = chat_result(
-        "Общий минимум 400 кПа. Конфликт: 400–730 кПа в таблице и "
-        "400–700 кПа при номинальной частоте; безопасное правило 400–700 кПа.",
-        (source(wide, "при номинальных оборотах 400-730 (4-7,3)"), source(safe)),
+        "В общей таблице указано 400–730 кПа; при номинальной частоте и на "
+        "прогретом двигателе — 400–700 кПа. Безопасное правило 400–700 кПа; "
+        "400 кПа — только нижняя граница этих диапазонов.",
+        (
+            source(wide, "при номинальных оборотах 400-730 (4-7,3)"),
+            source(safe),
+            source(operation),
+        ),
     )
     validator = EvidenceValidator()
 

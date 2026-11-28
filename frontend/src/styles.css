@@ -138,7 +138,7 @@ textarea { padding: 0.75rem; line-height: 1.55; resize: vertical; min-height: 90
 .reason-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.55rem; }
 .reason-list li { position: relative; padding-left: 1.15rem; font-size: 0.74rem; line-height: 1.5; }
 .reason-list li::before { content: ''; position: absolute; left: 0; top: 0.55em; width: 5px; height: 5px; background: #628374; }
-.explanation-panel > p { color: #354740; font-size: 0.8rem; max-width: 900px; }
+.explanation-panel > p { color: #354740; font-size: 0.8rem; max-width: 900px; overflow-wrap: anywhere; }
 
 .sources { margin-top: 1.2rem; border-top: 1px solid var(--line); padding-top: 1rem; }
 .source-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.45rem; }
@@ -422,3 +422,30 @@ textarea { padding: 0.75rem; line-height: 1.55; resize: vertical; min-height: 90
   .help-content { padding: 1rem; }
   .help-terms > div { grid-template-columns: 1fr; gap: 0.3rem; }
 }
+
+.button, select, .urgency-control label { font-size: 0.875rem; }
+.button-hint, .state-notice p, .notice, .error-banner, .inline-warning { font-size: 0.875rem; }
+.explanation-panel > p, .message p { font-size: 0.95rem; }
+.draft-section p, .draft-section li, .confirmation-check { font-size: 0.9rem; }
+.draft-section h3, .chat-empty strong, .help-steps p, .help-terms dd { font-size: 0.875rem; }
+.source-list summary strong, .source-list blockquote, .chat-empty p { font-size: 0.85rem; }
+.metrics-grid dt, .source-page, .message-author { font-size: 0.75rem; }
+.metrics-grid dd, .diagnostic-description, .confidence-warning { font-size: 0.875rem; }
+.metric-note { color: var(--muted); font-size: 0.75rem; line-height: 1.45; margin: 0.35rem 0 0; }
+.field-group label, .chat-form > label, .help-tab { font-size: 0.85rem; }
+.chat-form-footer > span, .typing { font-size: 0.8rem; }
+.safety-note ul, .create-draft-cta p, .draft-actions p { font-size: 0.85rem; }
+.technical-details { color: var(--muted); font-size: 0.8rem; }
+.technical-details summary { color: var(--forest); cursor: pointer; font-weight: 700; line-height: 1.5; }
+.session-meta .technical-details { display: grid; gap: 0.35rem; margin-top: 0.55rem; }
+.session-meta .technical-details > *:not(summary) { margin-left: 0.25rem; }
+.diagnostic-details { padding: 1rem clamp(1rem, 3vw, 1.5rem); }
+.diagnostic-details > *:not(summary) { margin-top: 1rem; }
+.technical-reasons h4, .technical-warnings h4, .technical-description h4 { font-size: 0.85rem; }
+.technical-warnings li { line-height: 1.55; }
+.urgency-action { color: var(--ink); margin-top: 0.65rem !important; }
+.inspection-panel { padding: clamp(1rem, 3vw, 1.5rem); }
+.inspection-panel > p { color: var(--muted); font-size: 0.9rem; }
+.inspection-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem; }
+.inspection-actions .button { flex: 1 1 180px; }
+.inspection-panel .notice { display: grid; gap: 0.3rem; margin-top: 0.75rem; }

@@ -8,6 +8,7 @@ class Intent(str, Enum):
     HISTORY = "history"
     PREPARE_TICKET = "prepare_ticket"
     SUBMIT_TICKET = "submit_ticket"
+    RECORD_INSPECTION = "record_inspection"
 
 
 class Tool(str, Enum):
@@ -17,6 +18,7 @@ class Tool(str, Enum):
     VEHICLE_HISTORY = "vehicle_history"
     PREPARE_TICKET = "prepare_ticket"
     SUBMIT_TICKET = "submit_ticket"
+    RECORD_INSPECTION_RESULT = "record_inspection_result"
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,11 @@ ALL_STATES = frozenset(
 TOOL_RULES = (
     ToolRule(Intent.DIAGNOSE, Tool.DIAGNOSE, ALL_STATES),
     ToolRule(Intent.ASK, Tool.ANSWER_QUESTION, ALL_STATES),
+    ToolRule(
+        Intent.RECORD_INSPECTION,
+        Tool.RECORD_INSPECTION_RESULT,
+        frozenset({"EVIDENCE_READY", "EVIDENCE_MISSING"}),
+    ),
     ToolRule(Intent.HISTORY, Tool.VEHICLE_HISTORY, ALL_STATES),
     ToolRule(
         Intent.PREPARE_TICKET,

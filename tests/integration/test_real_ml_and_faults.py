@@ -97,7 +97,7 @@ async def test_real_yamz_valve_anomaly_finds_available_valve_procedure(monkeypat
             diagnostic.vehicle_id,
             diagnostic.session_id,
         )
-        for query in DiagnosticSearchPolicy.queries(diagnostic)
+        for query in DiagnosticSearchPolicy.queries(diagnostic, "ЯМЗ-236М2")
     ]
 
     assert diagnostic.anomaly_type == "F01"
@@ -124,7 +124,7 @@ async def test_real_yamz_belt_anomaly_finds_available_belt_procedure(monkeypatch
             diagnostic.vehicle_id,
             diagnostic.session_id,
         )
-        for query in DiagnosticSearchPolicy.queries(diagnostic)
+        for query in DiagnosticSearchPolicy.queries(diagnostic, "ЯМЗ-236М2")
     ]
 
     assert diagnostic.anomaly_type == "F04"

@@ -27,7 +27,7 @@ export function ChatPanel({ messages, value, suggestion, onChange, onSubmit, onS
           <span className="eyebrow">Отдельный поиск по руководствам</span>
           <h2 id="chat-title">Вопрос по этой машине</h2>
         </div>
-        <span className="revision">без изменения revision</span>
+        <span className="revision">Не изменяет проект заявки</span>
       </div>
 
       <div className="messages" aria-live="polite" aria-relevant="additions">

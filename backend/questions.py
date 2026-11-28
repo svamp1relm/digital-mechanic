@@ -36,26 +36,39 @@ PROCEDURE_MARKERS = (
 
 def is_glossary_question(text: str) -> bool:
     normalized = " ".join(text.casefold().split())
-    return normalized.startswith(GLOSSARY_PREFIXES) and not any(
-        marker in normalized for marker in MANUAL_MARKERS
-    )
+    general_terms = {"ocr", "llm", "rag", "api", "pdf", "json", "http"}
+    for prefix in GLOSSARY_PREFIXES:
+        if normalized.startswith(prefix):
+            term = normalized.removeprefix(prefix).strip(" ?.!,:;")
+            return term in general_terms and not any(
+                marker in normalized for marker in MANUAL_MARKERS
+            )
+    return False
 
 
-def chat_retrieval_queries(text: str) -> tuple[str, ...]:
+def chat_retrieval_queries(
+    text: str, engine_model: str | None = None
+) -> tuple[str, ...]:
     normalized = text.casefold().replace("ё", "е")
     if "зазор" in normalized and "клапан" in normalized:
         return (
             text,
             "порядок проверки регулировки тепловых зазоров клапанного механизма",
         )
-    if "давлен" in normalized and "масл" in normalized:
+    if engine_model == "ЯМЗ-236М2" and "давлен" in normalized and "масл" in normalized:
+        if "холост" in normalized:
+            return text, "давление масла минимальная частота вращения холостого хода"
         return text, "давление масла 400 700 730"
-    if "корен" in normalized and ("затяж" in normalized or "момент" in normalized):
+    if (
+        engine_model == "ЯМЗ-236М2"
+        and "корен" in normalized
+        and ("затяж" in normalized or "момент" in normalized)
+    ):
         return text, "болты крышек коренных подшипников 421 461 430 470"
     if "ремен" in normalized and "натяж" in normalized:
         return (
             text,
-            "натяжение ремней привода генератора прогиб",
+            "натяжение ремней привода агрегатов прогиб",
         )
     if any(marker in normalized for marker in PROCEDURE_MARKERS):
         return text, f"порядок проверки регулировки {text}"

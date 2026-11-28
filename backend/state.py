@@ -45,6 +45,47 @@ class Operation:
         return cls(str(uuid4()), kind, expected_revision, target_session_id)
 
 
+def is_angle_adjustment(
+    inspection_result: str | None,
+    result: AgentResult,
+) -> bool:
+    if inspection_result != "matches":
+        return False
+    assessment = result.applicability
+    texts = (
+        result.procedure or "",
+        assessment.node if assessment else "",
+        assessment.action if assessment else "",
+        *result.works,
+    )
+    normalized = " ".join(texts).casefold().replace("ё", "е")
+    injection_timing = "впрыск" in normalized and any(
+        marker in normalized for marker in ("опереж", "ранн", "поздн")
+    )
+    valve_timing = any(marker in normalized for marker in ("грм", "газораспредел")) and any(
+        marker in normalized for marker in ("фаз", "метк")
+    )
+    injection_marks = "метк" in normalized and any(
+        marker in normalized for marker in ("впрыск", "тнвд", "топливн")
+    )
+    adjustment_action = any(
+        marker in normalized
+        for marker in (
+            "провер",
+            "регул",
+            "настро",
+            "установ",
+            "совмест",
+            "выстав",
+            "коррект",
+            "восстанов",
+            "свер",
+            "контрол",
+        )
+    )
+    return (injection_timing or valve_timing or injection_marks) and adjustment_action
+
+
 @dataclass
 class SessionRecord:
     conversation_id: str
@@ -62,6 +103,7 @@ class SessionRecord:
     index_build_id: str | None = None
     ticket_number: str | None = None
     submitted_at: datetime | None = None
+    inspection_result: str | None = None
     messages: list[dict[str, str]] = field(default_factory=list)
     active_operation: Operation | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -79,8 +121,17 @@ class SessionRecord:
             decision_reasons=self.decision_reasons,
             warnings=self.warnings,
             can_create_draft=(
-                self.state == "EVIDENCE_READY" and self.verified_evidence is not None
+                self.state == "EVIDENCE_READY"
+                and self.verified_evidence is not None
+                and not is_angle_adjustment(
+                    self.inspection_result,
+                    self.verified_evidence.result,
+                )
             ),
             active_draft=self.active_draft.view if self.active_draft else None,
+            submit_outcome_unknown=(
+                self.active_draft.submit_outcome_unknown if self.active_draft else False
+            ),
             ticket_number=self.ticket_number,
+            inspection_result=self.inspection_result,
         )

@@ -47,7 +47,7 @@ export function ConfirmDialog({
     >
       {draft && session ? (
         <div className="dialog-content">
-          <span className="eyebrow">Последний шаг · revision {session.revision}</span>
+          <span className="eyebrow">Последний шаг перед отправкой</span>
           <h2 id="confirm-title">Подтвердить отправку в ТОиР?</h2>
           <p>После принятия заявки повторная отправка этого проекта будет запрещена.</p>
           <dl className="confirm-summary">
@@ -68,7 +68,7 @@ export function ConfirmDialog({
               disabled={busy}
               autoFocus
             />
-            <span>Я проверил именно этот проект, машину, проверку и revision {draft.revision}.</span>
+            <span>Я проверил именно этот проект, машину, проверку, работы, запчасти и приоритет.</span>
           </label>
           <div className="dialog-actions">
             <button className="button button-ghost" type="button" onClick={onCancel} disabled={busy}>Вернуться к проекту</button>

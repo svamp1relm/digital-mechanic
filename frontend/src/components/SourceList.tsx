@@ -15,7 +15,7 @@ export function SourceList({ sources, title, emptyText }: SourceListProps) {
       ) : (
         <ol className="source-list">
           {sources.map((source, index) => (
-            <li key={`${source.document}-${source.page}-${source.chunk_id ?? index}`}>
+            <li key={`${source.document}-${source.page}-${source.chunk_id ?? 'source'}-${source.quote ?? ''}-${index}`}>
               <details>
                 <summary>
                   <span className="source-index">{String(index + 1).padStart(2, '0')}</span>

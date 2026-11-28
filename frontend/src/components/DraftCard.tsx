@@ -7,6 +7,12 @@ const urgencyLabels: Record<Urgency, string> = {
   high: 'Высокий',
 };
 
+const urgencyActions: Record<Urgency, string> = {
+  low: 'Машина работает; узел проверяется на следующей проверке.',
+  medium: 'Дефектовка планируется на ближайшее ТО; машина работает под наблюдением.',
+  high: 'Рекомендуется провести дефектовку до выпуска в рейс.',
+};
+
 interface DraftCardProps {
   session: SessionSnapshot;
   onConfirm: () => void;
@@ -23,7 +29,7 @@ export function DraftCard({ session, onConfirm, onUrgencyChange, busy }: DraftCa
     <section className="panel draft-card" aria-labelledby="draft-title">
       <div className="section-heading">
         <div>
-          <span className="eyebrow">Доказательства неизменны · rev. {draft.revision}</span>
+          <span className="eyebrow">Проверенные данные и доказательства сохранены</span>
           <h2 id="draft-title">Заявка на обслуживание</h2>
         </div>
         <span className={`urgency urgency-${draft.urgency}`}>{urgencyLabels[draft.urgency]} приоритет</span>
@@ -33,7 +39,7 @@ export function DraftCard({ session, onConfirm, onUrgencyChange, busy }: DraftCa
         <div className="ticket-success" role="status">
           <span>Номер заявки</span>
           <strong>{session.ticket_number}</strong>
-          <p>Номер получен от backend и сохранён для текущей проверки.</p>
+          <p>Номер получен от сервера и сохранён для текущей проверки.</p>
         </div>
       ) : null}
 
@@ -50,7 +56,7 @@ export function DraftCard({ session, onConfirm, onUrgencyChange, busy }: DraftCa
       </div>
       <div className="draft-section urgency-control">
         <h3>Приоритет</h3>
-        <p>Предложение агента: {urgencyLabels[draft.proposed_urgency].toLowerCase()}.</p>
+        <p>Предложение системы: {urgencyLabels[draft.proposed_urgency].toLowerCase()}.</p>
         <label htmlFor={`urgency-${draft.draft_id}`}>Итоговый приоритет по решению механика</label>
         <select
           id={`urgency-${draft.draft_id}`}
@@ -62,10 +68,11 @@ export function DraftCard({ session, onConfirm, onUrgencyChange, busy }: DraftCa
             <option value={value} key={value}>{label}</option>
           ))}
         </select>
+        <p className="urgency-action">{urgencyActions[draft.urgency]}</p>
         {draft.urgency_overridden ? <p role="status">Приоритет изменён механиком; требуется новое подтверждение.</p> : null}
       </div>
       <div className="draft-section">
-        <h3>Основание предложения агента</h3>
+        <h3>Основание предложения системы</h3>
         <p>{draft.urgency_reason}</p>
       </div>
       <div className="draft-columns">
@@ -85,7 +92,7 @@ export function DraftCard({ session, onConfirm, onUrgencyChange, busy }: DraftCa
 
       {!submitted ? (
         <div className="draft-actions">
-          <p>Будут отправлены только идентификаторы, revision и ваше подтверждение — без редактируемого payload.</p>
+          <p>Будет отправлен показанный проект с выбранным приоритетом. Перед отправкой вы ещё раз подтвердите машину, проверку и содержание.</p>
           <button className="button button-primary" type="button" onClick={onConfirm} disabled={busy}>
             Проверить и подтвердить
           </button>

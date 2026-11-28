@@ -85,7 +85,14 @@ class SessionSnapshot(ApiModel):
     warnings: tuple[str, ...] = ()
     can_create_draft: bool
     active_draft: TicketDraftView | None
+    submit_outcome_unknown: bool = False
     ticket_number: str | None
+    inspection_result: Literal["matches", "mismatch"] | None = None
+
+
+class InspectionResultRequest(ApiModel):
+    result: Literal["matches", "mismatch"]
+    expected_revision: int = Field(ge=0)
 
 
 class CreateConversationRequest(ApiModel):

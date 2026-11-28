@@ -1,29 +1,34 @@
 import re
 
 
-NUMERIC_VALUE = r"[+-]?\d+(?:[.,]\d+)?"
+NUMERIC_VALUE = r"[+\-–−]?\d+(?:[.,]\d+)?"
+NUMERIC_RANGE_SEPARATOR = r"(?:[–—−-]|…|\.{3})"
 NUMERIC_UNIT = (
-    r"кН·м|Н·м|кНм|Нм|Н\*м|кгс\*м|МПа|кПа|Па|бар|кгс/см²|кгс·м|кгс·см|об/мин|км/ч|"
-    r"мм|см|км|мл|минут(?:а|ы|у)?|мин|кгс|кН|Н|кг|м|л|г|т|с|ч|В|А|Ом|°C|°С|шт\.?|%"
+    r"кН·м|Н·м|кНм|Нм|Н\*м|кгс\*м|МПа|кПа|Па|бар|кгс/см2|кгс/см²|"
+    r"кгс·м|кгс·см|об/мин|мин-1|км/ч|кВт|Вт|кОм|мм|см3|см³|дм3|дм³|м3|м³|см|км|мл|"
+    r"минут(?:а|ы|у)?|мин|кгс|кН|Н|кг|м|л|г|т|с|ч|В|А|Ом|°C|°С|ºC|ºС|°|шт\.?|%"
 )
 NUMERIC_RANGE_WORDS = re.compile(
     rf"\bот\s+(?P<start>{NUMERIC_VALUE})\s+до\s+(?P<end>{NUMERIC_VALUE})"
-    rf"\s*(?P<unit>{NUMERIC_UNIT})(?![\w])"
+    rf"\s*(?P<unit>{NUMERIC_UNIT})(?![\w-])"
 )
 NUMERIC_REQUIREMENT = re.compile(
     rf"(?<![\w])(?P<start>{NUMERIC_VALUE})"
-    rf"(?:\s*[–—−-]\s*(?P<end>{NUMERIC_VALUE}))?\s*(?P<unit>{NUMERIC_UNIT})(?![\w])"
+    rf"(?:\s*{NUMERIC_RANGE_SEPARATOR}\s*(?P<end>{NUMERIC_VALUE}))?"
+    rf"\s*(?P<unit>{NUMERIC_UNIT})(?![\w-])"
 )
 PREFIXED_PRESSURE_RANGE = re.compile(
     rf"(?P<unit>кПа)(?:\s*\((?P<alt_unit>кгс/см2)\))?"
-    rf"(?P<context>[^\d]{{0,100}}?)(?P<start>{NUMERIC_VALUE})-(?P<end>{NUMERIC_VALUE})"
-    rf"(?:\s*\((?P<alt_start>{NUMERIC_VALUE})-(?P<alt_end>{NUMERIC_VALUE})\))?"
+    rf"(?P<context>[^\d]{{0,100}}?)(?P<start>{NUMERIC_VALUE}){NUMERIC_RANGE_SEPARATOR}(?P<end>{NUMERIC_VALUE})"
+    rf"(?!\s*(?:{NUMERIC_UNIT})(?![\w-]))"
+    rf"(?:\s*\((?P<alt_start>{NUMERIC_VALUE}){NUMERIC_RANGE_SEPARATOR}(?P<alt_end>{NUMERIC_VALUE})\))?"
     rf"(?![\w-])"
 )
 PREFIXED_TORQUE_RANGE = re.compile(
     rf"(?P<unit>Н·м|Нм|Н\*м)(?:\s*\((?P<alt_unit>кгс·м|кгс\*м)\))?"
-    rf"(?P<context>[^\d]{{0,100}}?)(?P<start>{NUMERIC_VALUE})-(?P<end>{NUMERIC_VALUE})"
-    rf"(?:\s*\((?P<alt_start>{NUMERIC_VALUE})-(?P<alt_end>{NUMERIC_VALUE})\))?"
+    rf"(?P<context>[^\d]{{0,100}}?)(?P<start>{NUMERIC_VALUE}){NUMERIC_RANGE_SEPARATOR}(?P<end>{NUMERIC_VALUE})"
+    rf"(?!\s*(?:{NUMERIC_UNIT})(?![\w-]))"
+    rf"(?:\s*\((?P<alt_start>{NUMERIC_VALUE}){NUMERIC_RANGE_SEPARATOR}(?P<alt_end>{NUMERIC_VALUE})\))?"
     rf"(?![\w-])"
 )
 PREFIXED_UNIT_RANGES = (PREFIXED_PRESSURE_RANGE, PREFIXED_TORQUE_RANGE)
@@ -44,7 +49,9 @@ def normalize_numeric_subject(value: str) -> str:
         lambda match: f"{match['start']}-{match['end']} {match['unit']}",
         normalize_quote(value),
     )
-    normalized = re.sub(r"\s*[–—−-]\s*", "-", normalized)
+    normalized = re.sub(
+        rf"\s*{NUMERIC_RANGE_SEPARATOR}\s*", "-", normalized
+    )
     normalized = re.sub(r"\bкНм\b", "кН·м", normalized)
     normalized = re.sub(r"\bНм\b", "Н·м", normalized)
     normalized = re.sub(r"\bН\*м\b", "Н·м", normalized)

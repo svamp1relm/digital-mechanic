@@ -83,11 +83,13 @@ UI сохраняет `conversation_id`. При `SESSION_NOT_FOUND` после �
 | `diagnostic` | DiagnosticView/null | Нормализованные показатели |
 | `explanation` | string/null | Объяснение без скрытия неопределённости |
 | `sources` | SourceRef[] | Проверенные references диагностического объяснения; непустой для EVIDENCE_READY |
-| `decision_reasons` | string[] | Применённые правила и причина запрета |
+| `decision_reasons` | string[] | Применённые правила и причина запрета; `applicability_refusal:<reason>` отличает backend semantic refusal от собственного verdict модели |
 | `warnings` | string[] | Предупреждения retrieval/OCR и шкалы score; не диагноз и не probability |
 | `can_create_draft` | boolean | Производное серверного состояния |
 | `active_draft` | TicketDraftView/null | Актуальный проект |
+| `submit_outcome_unknown` | boolean | Внешний исход последнего submit неизвестен; сохраняется для предупреждения о дубле |
 | `ticket_number` | string/null | Номер только текущей успешно отправленной проверки |
+| `inspection_result` | `matches`/`mismatch`/null | Отдельный результат проверки установочных меток; не вердикт ML и не заключение Agent |
 
 `DiagnosticView` содержит `status`, `anomaly_type`, `anomaly_title`, `anomaly_score`, `confidence`,
 `signal_quality`, `description`, `model_version`. Для anomaly обязателен валидный код F01–F14;
@@ -133,7 +135,28 @@ UI отображает у ответа только `sources` этого соо
 `409 STALE_SESSION` означает, что нужно получить snapshot и повторить вопрос. Это не разрешает
 автоматический повтор создания/отправки заявки.
 
-## 6. Проект и отправка заявки
+## 6. Отдельный результат осмотра
+
+### `POST /api/conversations/{conversation_id}/inspection-result`
+
+Для F08 на ЯМЗ-236М2 в состояниях `EVIDENCE_READY` и `EVIDENCE_MISSING` механик фиксирует
+результат проверки установочных меток:
+`{ "result": "matches | mismatch", "expected_revision": 0 }`. Числовой угол не передаётся.
+В других состояниях, для другого F-кода или двигателя возвращается `409 INVALID_STATE`.
+UI заранее отключает обе кнопки вне двух разрешённых состояний, при busy, active draft и submitted
+ticket; для недопустимого состояния показывается пояснение, обращение к API не выполняется.
+Операция не меняет revision, `diagnostic.status`, anomaly F08 или заключение Agent. Результат
+сохраняется в `SessionSnapshot.inspection_result` отдельно от ML и очищается при смене проверки.
+После создания draft или отправки результат нельзя изменить.
+
+При `mismatch` осмотр подтверждает нарушение установки угла, но draft создаётся только при
+наличии применимых доказательств. При `matches` гипотеза раннего впрыска не подтверждена:
+проверка меток завершена, двигатель не объявляется исправным, диагностика F08 продолжается
+по другим причинам. Процедура регулировки угла в этом результате не создаётся; другие
+применимые причины F08 не блокируются. Submit по-прежнему требует отдельного подтверждения
+актуальной revision механиком.
+
+## 7. Проект и отправка заявки
 
 ### `POST /api/conversations/{session_id}/ticket-drafts`
 
@@ -198,9 +221,12 @@ Submit разрешён только после нового явного под
 `TOIR_UNAVAILABLE` или `TICKET_ALREADY_SUBMITTED` UI сначала получает snapshot. При
 `SUBMITTED` показывает сохранённый номер; при `DRAFT_READY` требует повторного подтверждения.
 Автоматический retry запрещён. Если внешний исход неизвестен, ручной повтор после завершения
-первой операции предупреждает о возможном дубле.
+первой операции предупреждает о возможном дубле. Backend сохраняет этот признак в
+`SessionSnapshot.submit_outcome_unknown` до успешной отправки или смены проверки. Frontend
+восстанавливает его после перезагрузки и включает предупреждение сразу после спорного submit,
+даже если последующий GET snapshot временно недоступен.
 
-## 7. Ошибки
+## 8. Ошибки
 
 Единый ответ:
 
@@ -216,7 +242,7 @@ Submit разрешён только после нового явного под
 | 400 | `VALIDATION_ERROR`, `CONFIRMATION_REQUIRED` |
 | 404 | `SESSION_NOT_FOUND`, `VEHICLE_NOT_FOUND`, `CHECK_NOT_FOUND`, `DRAFT_NOT_FOUND` |
 | 409 | `STALE_SESSION`, `INVALID_STATE`, `OPERATION_IN_PROGRESS`, `SUBMIT_IN_PROGRESS`, `TICKET_ALREADY_SUBMITTED` |
-| 422 | `TICKET_VALIDATION_FAILED`, `EVIDENCE_INVALID` |
+| 422 | `TICKET_VALIDATION_FAILED`, `TOIR_REJECTED` (явный отказ 400/404 до создания), `EVIDENCE_INVALID` |
 | 502 | `ML_BAD_RESPONSE`, `LLM_BAD_RESPONSE`, `TOIR_BAD_RESPONSE` |
 | 503 | `DATA_UNAVAILABLE`, `RAG_UNAVAILABLE`, `LLM_UNAVAILABLE`, `ML_UNAVAILABLE`, `TOIR_UNAVAILABLE` |
 | 504 | `ML_TIMEOUT`, `LLM_TIMEOUT`, `TOIR_TIMEOUT` |
@@ -228,7 +254,7 @@ Submit разрешён только после нового явного под
 `LLM_BAD_RESPONSE`. `EVIDENCE_INVALID` используется при повторной проверке сохранённого draft.
 Технические ошибки сохраняют последний корректный state/revision.
 
-## 8. Контрактные сценарии
+## 9. Контрактные сценарии
 
 - Мок frontend и реальный backend возвращают одинаковые обязательные поля.
 - `EVIDENCE_READY → draft → сообщение чата → submit` проходит без ложного `STALE_SESSION`.

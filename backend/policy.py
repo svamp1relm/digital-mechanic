@@ -16,10 +16,7 @@ class PolicyDecision:
 
 class DiagnosticSearchPolicy:
     QUERY_HINTS = {
-        "F01": (
-            "регулировка тепловых зазоров клапанов холодный двигатель "
-            "менее чем через 15 минут не ранее чем через 15 минут"
-        ),
+        "F01": "проверка регулировка тепловых зазоров клапанного механизма",
         "F02": "давление масла контрольный манометр система смазки",
         "F03": "система охлаждения охлаждающая жидкость в масле перегрев",
         "F04": "натяжение ремней ремень вентилятора шкив",
@@ -36,12 +33,25 @@ class DiagnosticSearchPolicy:
     }
 
     @classmethod
-    def queries(cls, diagnostic: Diagnostic) -> tuple[str, str, str]:
+    def queries(
+        cls, diagnostic: Diagnostic, engine_model: str | None = None
+    ) -> tuple[str, str, str]:
         code = diagnostic.anomaly_type or ""
         title = diagnostic.anomaly_title or code
         procedure_hint = cls.QUERY_HINTS.get(code, diagnostic.description)
-        if code == "F02":
+        if code == "F01" and engine_model == "ЯМЗ-236М2":
+            procedure_hint += (
+                " холодный двигатель менее чем через 15 минут "
+                "не ранее чем через 15 минут"
+            )
+        if code == "F02" and engine_model == "ЯМЗ-236М2":
             return title, f"{title} {diagnostic.description}".strip(), "давление масла 400 700 730"
+        if code == "F08" and engine_model == "ЯМЗ-236М2":
+            return (
+                title,
+                f"{title} {diagnostic.description}".strip(),
+                "проверка регулировка угла опережения впрыска по установочным меткам",
+            )
         return (
             title,
             f"{title} {diagnostic.description}".strip(),
@@ -148,11 +158,18 @@ class DiagnosticPolicy:
         if diagnostic.anomaly_score is not None and diagnostic.anomaly_score >= 0.85:
             urgency = {"low": "medium", "medium": "high", "high": "high"}[base]
             adjusted = urgency != base
+        labels = {"low": "низкий", "medium": "средний", "high": "высокий"}
+        score = (
+            "нет данных"
+            if diagnostic.anomaly_score is None
+            else f"{diagnostic.anomaly_score:.2f}"
+        )
         reason = (
-            f"base={base}; anomaly_type={diagnostic.anomaly_type}; "
-            f"anomaly_score={diagnostic.anomaly_score}; "
-            f"raise_one_step_at_0.85={str(adjusted).lower()}; "
-            f"{self.URGENCY_ACTIONS[urgency]}. Это рекомендация, а не запрет эксплуатации: "
-            "запрет допустим только с прямой цитатой руководства этой модификации."
+            f"Базовый приоритет для {diagnostic.anomaly_type}: {labels[base]}. "
+            f"Оценка отклонения: {score}; порог повышения: 0.85. "
+            f"Повышение на одну ступень применено: {'да' if adjusted else 'нет'}. "
+            f"Итоговое действие: {self.URGENCY_ACTIONS[urgency]}. "
+            "Это рекомендация, а не запрет эксплуатации: запрет допустим только "
+            "с прямой цитатой руководства этой модификации."
         )
         return urgency, reason

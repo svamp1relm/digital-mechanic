@@ -358,8 +358,8 @@ def test_chat_source_must_come_from_same_retrieval():
 
 
 def test_force_range_requires_both_bounds_in_quote():
-    hit = make_hit(text="Нажать с усилием 39,2–41,2 Н.")
-    work = "Нажать с усилием 39,2–41,2 Н."
+    hit = make_hit(text="Проверить ремень, нажав с усилием 39,2–41,2 Н.")
+    work = "Нажать на ремень с усилием 39,2–41,2 Н."
     result = make_numeric_result(hit, work, ("39,2 Н", "41,2 Н"))
 
     assert numeric_requirements(work) == {"39,2 Н", "41,2 Н"}

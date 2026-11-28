@@ -51,8 +51,21 @@ const content: Record<SessionState, { eyebrow: string; title: string; text: stri
   },
 };
 
-export function StateNotice({ state }: { state: SessionState }) {
-  const item = content[state];
+interface StateNoticeProps {
+  state: SessionState;
+  reasons?: string[];
+}
+
+export function StateNotice({ state, reasons = [] }: StateNoticeProps) {
+  const incompatible = reasons.includes('ml_engine_incompatible');
+  const item = incompatible
+    ? {
+        eyebrow: 'Несовместимость с карточкой машины',
+        title: 'Результат анализа не является диагнозом',
+        text: 'Код неисправности не соответствует топливу двигателя из карточки. Повторите проверку или проведите дефектовку для уточнения данных. Заявка из этого результата не создаётся.',
+        tone: 'warning',
+      }
+    : content[state];
   return (
     <section className={`state-notice state-${item.tone}`} aria-live="polite" data-state={state}>
       <span className="state-mark" aria-hidden="true" />
@@ -61,7 +74,6 @@ export function StateNotice({ state }: { state: SessionState }) {
         <h2>{item.title}</h2>
         <p>{item.text}</p>
       </div>
-      <code className="state-code">{state}</code>
     </section>
   );
 }

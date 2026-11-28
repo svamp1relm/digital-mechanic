@@ -14,6 +14,7 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { DiagnosticPanel } from './components/DiagnosticPanel';
 import { DraftCard } from './components/DraftCard';
 import { Help } from './components/Help';
+import { InspectionPanel } from './components/InspectionPanel';
 import { StateNotice } from './components/StateNotice';
 import { createApi } from './config';
 import { resolveIntent } from './domain/intents';
@@ -22,20 +23,22 @@ import { buildChatSuggestion } from './domain/suggestions';
 
 const storageKey = 'digital-mechanic.conversation-id';
 
-type Operation = 'restore' | 'conversation' | 'diagnostic' | 'chat' | 'draft' | 'urgency' | 'submit' | null;
+type Operation = 'restore' | 'conversation' | 'diagnostic' | 'chat' | 'draft' | 'inspection' | 'urgency' | 'submit' | null;
 type Notice = { tone: 'info' | 'warning' | 'success'; text: string } | null;
 
 const faultOptions: { value: MockFault; label: string }[] = [
   { value: 'none', label: 'Без искусственного сбоя' },
-  { value: 'diagnostic-error', label: 'Диагностика: ML_UNAVAILABLE' },
-  { value: 'chat-error', label: 'Чат: LLM_UNAVAILABLE' },
-  { value: 'stale-chat', label: 'Чат: STALE_SESSION' },
-  { value: 'stale-draft', label: 'Создание draft: STALE_SESSION' },
-  { value: 'stale-submit', label: 'Submit: STALE_SESSION' },
-  { value: 'submit-accepted-network', label: 'Submit: обрыв после приёма' },
-  { value: 'submit-unknown-network', label: 'Submit: неизвестный исход' },
-  { value: 'submit-toir-timeout', label: 'Submit: TOIR_TIMEOUT' },
-  { value: 'session-lost', label: 'Сессия: данные не найдены' },
+  { value: 'diagnostic-error', label: 'Получение диагностики: сервис недоступен' },
+  { value: 'chat-error', label: 'Ответ на вопрос: сервис недоступен' },
+  { value: 'stale-chat', label: 'Ответ на вопрос: данные изменились' },
+  { value: 'stale-draft', label: 'Создание проекта: данные изменились' },
+  { value: 'stale-submit', label: 'Отправка заявки: данные изменились' },
+  { value: 'submit-accepted-network', label: 'Отправка заявки: обрыв после приёма' },
+  { value: 'submit-unknown-network', label: 'Отправка заявки: неизвестный исход' },
+  { value: 'submit-toir-timeout', label: 'Отправка заявки: внешняя служба не ответила' },
+  { value: 'submit-toir-bad-response', label: 'Отправка заявки: некорректный ответ внешней службы' },
+  { value: 'submit-backend-bad-response', label: 'Отправка заявки: некорректный ответ сервера' },
+  { value: 'session-lost', label: 'Сохранённая сессия не найдена' },
 ];
 
 interface AppProps {
@@ -72,6 +75,13 @@ export default function App({ api: providedApi }: AppProps) {
   const [fault, setFault] = useState<MockFault>('none');
 
   const busy = operation !== null;
+  const sortedVehicles = useMemo(
+    () => [...vehicles].sort((left, right) => left.label.localeCompare(right.label, 'ru', {
+      sensitivity: 'base',
+      numeric: true,
+    })),
+    [vehicles],
+  );
   const selectedVehicle = vehicles.find((vehicle) => vehicle.vehicle_id === selectedVehicleId) ?? session?.vehicle ?? null;
   const selectedCheck = selectedVehicle?.checks.find((check) => check.session_id === selectedCheckId) ?? null;
   const hasLoadedSelectedCheck = Boolean(
@@ -124,6 +134,7 @@ export default function App({ api: providedApi }: AppProps) {
         setSession(restored);
         setSelectedVehicleId(restored.vehicle.vehicle_id);
         setSelectedCheckId(restored.session_id ?? '');
+        setSubmitUncertain(restored.submit_outcome_unknown);
         setNotice({ tone: 'info', text: 'Данные диалога восстановлены с сервера. История чата не восстанавливается.' });
       } else if (snapshotResult.status === 'rejected') {
         const normalized = asApiError(snapshotResult.reason);
@@ -161,6 +172,7 @@ export default function App({ api: providedApi }: AppProps) {
     setSession(next);
     setSelectedVehicleId(next.vehicle.vehicle_id);
     if (next.session_id) setSelectedCheckId(next.session_id);
+    setSubmitUncertain(next.submit_outcome_unknown);
     localStorage.setItem(storageKey, next.conversation_id);
   }
 
@@ -230,8 +242,10 @@ export default function App({ api: providedApi }: AppProps) {
     try {
       const result = await api.runDiagnostic(session.conversation_id, selectedCheckId, session.revision);
       applySession(result);
-      if (previousCheck !== result.session_id) setMessages([]);
-      setSubmitUncertain(false);
+      if (previousCheck !== result.session_id) {
+        setMessages([]);
+        setSubmitUncertain(false);
+      }
       setNotice(null);
     } catch (requestError) {
       const normalized = asApiError(requestError);
@@ -325,11 +339,41 @@ export default function App({ api: providedApi }: AppProps) {
       applySession(response.session);
       setConfirmed(false);
       setConfirmOpen(false);
-      setNotice({ tone: 'warning', text: 'Приоритет изменён, revision обновлена. Проверьте проект и подтвердите его заново.' });
+      setNotice({ tone: 'warning', text: 'Приоритет изменён. Проверьте проект и подтвердите его заново.' });
     } catch (requestError) {
       const normalized = asApiError(requestError);
       if (normalized.code === 'STALE_SESSION') {
         await recoverSnapshot('Проект изменился. Актуальное состояние загружено; изменение приоритета не повторялось автоматически.');
+      } else if (normalized.code === 'SESSION_NOT_FOUND') {
+        resetLostSession(normalized.message);
+      } else {
+        setError(normalized);
+      }
+    } finally {
+      endOperation();
+    }
+  }
+
+  async function recordInspectionResult(result: 'matches' | 'mismatch') {
+    if (!visibleSession || !beginOperation('inspection')) return;
+    try {
+      const response = await api.recordInspectionResult(
+        visibleSession.conversation_id,
+        result,
+        visibleSession.revision,
+      );
+      applySession(response);
+      setConfirmed(false);
+      setNotice({
+        tone: result === 'mismatch' ? 'warning' : 'info',
+        text: result === 'mismatch'
+          ? 'Осмотр подтвердил нарушение установки угла. Регулировка требует проверки руководства и отдельного подтверждения заявки.'
+          : 'Гипотеза раннего впрыска не подтверждена. Проверка меток завершена; продолжите диагностику F08 по другим причинам.',
+      });
+    } catch (requestError) {
+      const normalized = asApiError(requestError);
+      if (normalized.code === 'STALE_SESSION') {
+        await recoverSnapshot('Данные изменились. Осмотр не сохранён; проверьте актуальную проверку.');
       } else if (normalized.code === 'SESSION_NOT_FOUND') {
         resetLostSession(normalized.message);
       } else {
@@ -369,10 +413,11 @@ export default function App({ api: providedApi }: AppProps) {
       setConfirmed(false);
       if (normalized.code === 'STALE_SESSION') {
         setSubmitUncertain(false);
-        await recoverSnapshot('Revision изменилась. Старое подтверждение снято, submit не повторялся. Проверьте актуальный проект и подтвердите его заново.');
+        await recoverSnapshot('Версия проекта изменилась. Старое подтверждение снято, отправка не повторялась. Проверьте актуальный проект и подтвердите его заново.');
       } else if (normalized.code === 'SESSION_NOT_FOUND') {
         resetLostSession(normalized.message);
-      } else if (['NETWORK_ERROR', 'TOIR_TIMEOUT', 'TOIR_UNAVAILABLE', 'TICKET_ALREADY_SUBMITTED'].includes(normalized.code)) {
+      } else if (['NETWORK_ERROR', 'TOIR_TIMEOUT', 'TOIR_UNAVAILABLE', 'TOIR_BAD_RESPONSE', 'BACKEND_BAD_RESPONSE', 'TICKET_ALREADY_SUBMITTED'].includes(normalized.code)) {
+        setSubmitUncertain(true);
         const fresh = await recoverSnapshot('Состояние восстановлено после спорной отправки. Автоматического повтора не было.');
         if (fresh?.state === 'SUBMITTED' && fresh.ticket_number) {
           setSubmitUncertain(false);
@@ -429,10 +474,11 @@ export default function App({ api: providedApi }: AppProps) {
   const operationLabel = useMemo(() => {
     const labels: Record<Exclude<Operation, null>, string> = {
       restore: 'Восстанавливаю актуальное состояние…',
-      conversation: 'Создаю диалог с backend…',
+      conversation: 'Создаю рабочий диалог…',
       diagnostic: 'Получаю диагностику и проверяю руководства…',
       chat: 'Ищу ответ по выбранному двигателю…',
       draft: 'Создаю проект из проверенных данных…',
+      inspection: 'Сохраняю результат осмотра…',
       urgency: 'Сохраняю выбор приоритета…',
       submit: 'Отправляю заявку один раз…',
     };
@@ -449,10 +495,10 @@ export default function App({ api: providedApi }: AppProps) {
         </div>
         <div className="header-meta">
           <Help />
-          <span className="environment-badge">{api instanceof MockApi ? 'G2 · Мок API' : 'G2 · Backend API'}</span>
+          <span className="environment-badge">{api instanceof MockApi ? 'Демонстрационный режим' : 'Рабочий режим'}</span>
           {api instanceof MockApi ? (
             <details className="mock-lab">
-              <summary>Мок-сценарии</summary>
+              <summary>Демонстрационные сбои</summary>
               <div className="mock-menu">
                 <label htmlFor="mock-fault">Одноразовый сбой следующей подходящей операции</label>
                 <select id="mock-fault" value={fault} onChange={(event) => api.setFault(event.target.value as MockFault)}>
@@ -489,7 +535,7 @@ export default function App({ api: providedApi }: AppProps) {
                 disabled={busy || loadingVehicles}
               >
                 <option value="">Выберите машину</option>
-                {vehicles.map((vehicle) => <option value={vehicle.vehicle_id} key={vehicle.vehicle_id}>{vehicle.label}</option>)}
+                {sortedVehicles.map((vehicle) => <option value={vehicle.vehicle_id} key={vehicle.vehicle_id}>{vehicle.label}</option>)}
               </select>
             </div>
 
@@ -508,11 +554,11 @@ export default function App({ api: providedApi }: AppProps) {
                 value={selectedCheckId}
                 onChange={(event) => {
                   setSelectedCheckId(event.target.value);
+                  setMessages([]);
                   setNotice(null);
                   setError(null);
                   setConfirmOpen(false);
                   setConfirmed(false);
-                  setSubmitUncertain(false);
                 }}
                 disabled={!session || busy}
               >
@@ -524,34 +570,39 @@ export default function App({ api: providedApi }: AppProps) {
             </div>
 
             <button className="button button-primary diagnostic-button" type="button" onClick={() => void runDiagnostic()} disabled={!canDiagnose || busy}>
-              {operation === 'diagnostic' ? 'Получаю результат…' : session?.session_id === selectedCheckId && session.diagnostic ? 'Обновить текущий результат' : 'Получить диагностику'}
+              {operation === 'diagnostic' ? 'Получаю результат…' : session?.session_id === selectedCheckId && session.diagnostic ? 'Показать сохранённый результат' : 'Получить диагностику'}
             </button>
-            <p className="button-hint">Backend сам получит двигатель из карточки. Аудио и внешние сервисы из браузера не вызываются.</p>
+            <p className="button-hint">Двигатель определяется по карточке машины. Повторное открытие той же проверки не запускает новый анализ.</p>
 
             {session ? (
               <div className="session-meta">
-                <span>Состояние сессии</span>
-                <code>{session.conversation_id}</code>
-                <span>revision {session.revision}</span>
+                <span>Сохранённые результат проверки и заявка</span>
                 <button
                   className="button button-ghost snapshot-button"
                   type="button"
-                  title="Загрузить актуальные результаты диагностики и заявки с сервера. Повторная диагностика не запускается."
+                  title="Загрузить сохранённые результат проверки и заявку. История чата будет очищена."
                   onClick={() => void refreshSnapshot()}
                   disabled={busy}
                 >
-                  {operation === 'restore' ? 'Обновляю…' : 'Обновить данные'}
+                  {operation === 'restore' ? 'Загружаю…' : 'Загрузить результат и заявку'}
                 </button>
+                <p className="button-hint">История чата будет очищена. Новый анализ и отправка заявки не запускаются.</p>
+                <details className="technical-details">
+                  <summary>Технические подробности</summary>
+                  <span>Состояние: {session.state}</span>
+                  <code>{session.conversation_id}</code>
+                  <span>Версия проекта: {session.revision}</span>
+                </details>
               </div>
             ) : null}
           </section>
 
           <section className="safety-note">
-            <span className="eyebrow">Контур безопасности</span>
+            <span className="eyebrow">Безопасная работа</span>
             <ul>
-              <li>Решение и допуск задаёт backend.</li>
-              <li>Submit только из явного подтверждения.</li>
-              <li>После сбоя сначала обновляем данные.</li>
+              <li>Система показывает основание решения.</li>
+              <li>Заявка отправляется только после вашего подтверждения.</li>
+              <li>После сбоя сначала загружается сохранённое состояние.</li>
             </ul>
           </section>
         </aside>
@@ -560,7 +611,11 @@ export default function App({ api: providedApi }: AppProps) {
           {notice ? <div className={`notice notice-${notice.tone}`} role="status">{notice.text}</div> : null}
           {error ? (
             <div className="error-banner" role="alert" tabIndex={-1}>
-              <div><strong>Операция не выполнена</strong><p>{error.message}</p><code>{error.code}</code></div>
+              <div>
+                <strong>Операция не выполнена</strong>
+                <p>{error.message}</p>
+                <details className="technical-details"><summary>Технические подробности</summary><code>{error.code}</code></details>
+              </div>
               {failedIntent === 'diagnose' && error.retryable ? (
                 <button className="button button-secondary" type="button" onClick={() => void runDiagnostic()} disabled={busy}>Повторить получение результата</button>
               ) : null}
@@ -571,7 +626,7 @@ export default function App({ api: providedApi }: AppProps) {
           ) : null}
 
           {loadingVehicles ? (
-            <section className="empty-state panel" role="status"><span className="eyebrow">Подключение к API</span><h1>Загружаю машины и проверки</h1><p>Получаю только разрешённые backend-контракты.</p></section>
+            <section className="empty-state panel" role="status"><span className="eyebrow">Подключение к серверу</span><h1>Загружаю машины и проверки</h1><p>После загрузки можно будет выбрать машину и запись.</p></section>
           ) : !session ? (
             <section className="empty-state panel">
               <span className="empty-number">01</span>
@@ -589,14 +644,22 @@ export default function App({ api: providedApi }: AppProps) {
               {!visibleSession ? (
                 <StateNotice state="NO_CHECK" />
               ) : (
-                <DiagnosticPanel session={visibleSession} />
+                <DiagnosticPanel session={visibleSession}>
+                  {canPrepare ? (
+                    <section className="create-draft-cta panel">
+                      <div><span className="eyebrow">Применимая инструкция подтверждена</span><h2>Следующий шаг — проект заявки</h2><p>Проверьте рекомендацию и создайте проект. Отправка произойдёт позже и только после вашего отдельного подтверждения.</p></div>
+                      <button className="button button-primary" type="button" onClick={() => void createDraft()} disabled={busy}>{operation === 'draft' ? 'Создаю проект…' : 'Создать проект заявки'}</button>
+                    </section>
+                  ) : null}
+                </DiagnosticPanel>
               )}
 
-              {visibleSession && canPrepare ? (
-                <section className="create-draft-cta panel">
-                  <div><span className="eyebrow">EVIDENCE_READY · допуск подтверждён сервером</span><h2>Следующий шаг — проект с проверенными данными</h2><p>Создание не означает отправку. До вашего отдельного подтверждения ТОиР не вызывается.</p></div>
-                  <button className="button button-primary" type="button" onClick={() => void createDraft()} disabled={busy}>{operation === 'draft' ? 'Создаю проект…' : 'Создать проект заявки'}</button>
-                </section>
+              {visibleSession ? (
+                <InspectionPanel
+                  session={visibleSession}
+                  busy={busy}
+                  onResult={(result) => void recordInspectionResult(result)}
+                />
               ) : null}
 
               {visibleSession?.active_draft ? (
@@ -631,7 +694,7 @@ export default function App({ api: providedApi }: AppProps) {
         </main>
       </div>
 
-      <footer className="app-footer"><span>Только backend API · /api</span><span>Нет прямых вызовов ML, LLM и ТОиР</span></footer>
+      <footer className="app-footer"><span>Цифровой механик</span><span>Ответы и заявки опираются на руководства выбранного двигателя</span></footer>
 
       <ConfirmDialog
         open={confirmOpen}

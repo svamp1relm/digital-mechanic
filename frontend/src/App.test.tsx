@@ -5,6 +5,7 @@ import App from './App';
 import { ApiError } from './api/errors';
 import { MockApi } from './api/mock';
 import type { SessionSnapshot } from './api/types';
+import { DiagnosticPanel } from './components/DiagnosticPanel';
 
 async function selectCheck(api: MockApi, checkId = 'uaz452-ready') {
   const user = userEvent.setup();
@@ -12,6 +13,19 @@ async function selectCheck(api: MockApi, checkId = 'uaz452-ready') {
   const vehicle = await screen.findByLabelText('Машина');
   await screen.findByRole('option', { name: 'УАЗ-452 · А123ВЕ 777' });
   await user.selectOptions(vehicle, 'uaz-452-01');
+  const check = screen.getByLabelText('Акустическая проверка');
+  await waitFor(() => expect(check).toBeEnabled());
+  await user.selectOptions(check, checkId);
+  await user.click(screen.getByRole('button', { name: 'Получить диагностику' }));
+  return user;
+}
+
+async function selectYamzCheck(api: MockApi, checkId = 'S-0005') {
+  const user = userEvent.setup();
+  render(<App api={api} />);
+  const vehicle = await screen.findByLabelText('Машина');
+  await screen.findByRole('option', { name: 'МАЗ МАЗ-5337 · Г-102' });
+  await user.selectOptions(vehicle, 'M333YK47');
   const check = screen.getByLabelText('Акустическая проверка');
   await waitFor(() => expect(check).toBeEnabled());
   await user.selectOptions(check, checkId);
@@ -38,14 +52,18 @@ describe('G2: обязательный путь', () => {
   it('проходит диагностику → draft → чат → подтверждение → номер', async () => {
     const api = new MockApi({ delay: 0 });
     const user = await draftScreen(api);
-    expect(screen.getByText('Предупреждения поиска по руководствам.')).toBeInTheDocument();
-    expect(screen.getByText(/Score — лексическое покрытие/)).toBeInTheDocument();
+    const searchDetails = screen.getByText('Сведения о поиске по руководствам').closest('details');
+    expect(searchDetails).not.toBeNull();
+    expect(within(searchDetails as HTMLElement).getByText(/Score — лексическое покрытие/)).toBeInTheDocument();
 
-    await user.type(screen.getByLabelText('Ваш вопрос'), 'Что проверить перед снятием натяжителя?');
+    const question = 'Как проверить выжимной подшипник и привод сцепления?';
+    await user.type(screen.getByLabelText('Ваш вопрос'), question);
     await user.click(screen.getByRole('button', { name: 'Спросить' }));
     const answer = await screen.findByText(/Это отдельный поиск по вашему вопросу/);
     const answerCard = answer.closest('.message-assistant');
     expect(answerCard).not.toBeNull();
+    expect(answer).toHaveTextContent('сцепления');
+    expect(answer).not.toHaveTextContent('натяжителя и успокоителя');
     expect(within(answerCard as HTMLElement).getByText('Страница 119 PDF')).toBeInTheDocument();
     expect(within(answerCard as HTMLElement).queryByText('Страница 117 PDF')).not.toBeInTheDocument();
 
@@ -55,7 +73,7 @@ describe('G2: обязательный путь', () => {
 
     expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(1);
     expect(api.calls.find((call) => call.path.endsWith('/messages'))?.body).toEqual({
-      text: 'Что проверить перед снятием натяжителя?',
+      text: question,
       expected_revision: 2,
     });
     expect(api.calls.find((call) => call.path.endsWith('/submit'))?.body).toEqual({
@@ -70,7 +88,8 @@ describe('G2: обязательный путь', () => {
 
     await user.selectOptions(screen.getByLabelText('Итоговый приоритет по решению механика'), 'low');
     await screen.findByText('Приоритет изменён механиком; требуется новое подтверждение.');
-    expect(screen.getByText('Предложение агента: высокий.')).toBeInTheDocument();
+    expect(screen.getByText('Предложение системы: высокий.')).toBeInTheDocument();
+    expect(screen.getByText('Машина работает; узел проверяется на следующей проверке.')).toBeInTheDocument();
     await confirmAndSubmit(user);
     await screen.findByText('TOIR-2026-0042');
 
@@ -90,7 +109,7 @@ describe('G2: обязательный путь', () => {
     await draftScreen(api);
     const draft = screen.getByRole('heading', { name: 'Заявка на обслуживание' }).closest('.draft-card') as HTMLElement;
     expect(within(draft).getAllByText('Страница 117 PDF')).toHaveLength(1);
-    expect(within(draft).getByText(/Посторонний шум в области привода ГРМ/)).toBeInTheDocument();
+    expect(within(draft).getByText(/Посторонний шум сцепления/)).toBeInTheDocument();
   });
 
   it('отправляет контекстную подсказку одним нажатием', async () => {
@@ -127,7 +146,7 @@ describe('G2: безопасный submit', () => {
     api.setFault('stale-submit');
     await confirmAndSubmit(user);
 
-    await screen.findByText(/Revision изменилась\. Старое подтверждение снято/);
+    await screen.findByText(/Версия проекта изменилась\. Старое подтверждение снято/);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByText('TOIR-2026-0042')).not.toBeInTheDocument();
     expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(1);
@@ -151,7 +170,12 @@ describe('G2: безопасный submit', () => {
     expect(api.calls.at(-1)?.path).toMatch(/^\/conversations\/conversation-1$/);
   });
 
-  it.each(['submit-unknown-network', 'submit-toir-timeout'] as const)('при %s требует нового подтверждения и предупреждает о дубле', async (fault) => {
+  it.each([
+    'submit-unknown-network',
+    'submit-toir-timeout',
+    'submit-toir-bad-response',
+    'submit-backend-bad-response',
+  ] as const)('при %s требует нового подтверждения и предупреждает о дубле', async (fault) => {
     const api = new MockApi({ delay: 0 });
     const user = await draftScreen(api);
     api.setFault(fault);
@@ -189,7 +213,7 @@ describe('G2: ошибки и негативные состояния', () => {
     }
     if (checkId === 'uaz452-unconfirmed') {
       expect(screen.getByText('С помехами')).toBeInTheDocument();
-      expect(screen.getByText(/Получено: 42%; порог кандидата — 50%/)).toBeInTheDocument();
+      expect(screen.getByText(/Получено: 42%; минимум для создания заявки — 50%/)).toBeInTheDocument();
       expect(screen.getByText(/42% ниже порога кандидата 50%/)).toBeInTheDocument();
     }
   });
@@ -252,7 +276,7 @@ describe('G2: ошибки и негативные состояния', () => {
     const api = new MockApi({ delay: 0 });
     const user = await draftScreen(api);
     api.setFault('session-lost');
-    await user.click(screen.getByRole('button', { name: 'Обновить данные' }));
+    await user.click(screen.getByRole('button', { name: 'Загрузить результат и заявку' }));
     await screen.findByText(/Сессия недоступна после перезапуска сервера/);
     expect(screen.getByRole('heading', { name: 'Выберите машину, чтобы начать' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Заявка на обслуживание' })).not.toBeInTheDocument();
@@ -334,11 +358,122 @@ describe('Справка', () => {
     await user.click(within(dialog).getByRole('tab', { name: 'Термины' }));
     expect(within(dialog).getByText('Акустическая проверка')).toBeInTheDocument();
     expect(within(dialog).getByText('ТОиР')).toBeInTheDocument();
-    expect(within(dialog).getByText('Обновление данных')).toBeInTheDocument();
-    expect(within(dialog).getByText(/Кнопка «Обновить данные»/)).toBeInTheDocument();
+    expect(within(dialog).getByText('ГРМ')).toBeInTheDocument();
+    expect(within(dialog).getByText('Дефектовка')).toBeInTheDocument();
+    expect(within(dialog).getByText('Оценка отклонения')).toBeInTheDocument();
+    expect(within(dialog).getByText('Загрузка сохранённого результата')).toBeInTheDocument();
+    expect(within(dialog).getByText(/Кнопка «Загрузить результат и заявку»/)).toBeInTheDocument();
     expect(within(dialog).queryByText('Snapshot')).not.toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('button', { name: 'Закрыть справку' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('UX механика', () => {
+  it('сортирует машины по алфавиту независимо от порядка API', async () => {
+    render(<App api={new MockApi({ delay: 0 })} />);
+    const vehicle = await screen.findByLabelText('Машина');
+    await screen.findByRole('option', { name: 'МАЗ МАЗ-5337 · Г-102' });
+
+    expect(within(vehicle).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Выберите машину',
+      'ГАЗель Next · В456ОР 750',
+      'МАЗ МАЗ-5337 · Г-102',
+      'УАЗ Patriot · Е012КХ 799',
+      'УАЗ-452 · А123ВЕ 777',
+    ]);
+  });
+
+  it('размещает следующее действие до технических подробностей', async () => {
+    const api = new MockApi({ delay: 0 });
+    await selectCheck(api);
+
+    const explanation = screen.getByRole('heading', { name: 'Что проверить на машине' }).closest('.explanation-panel') as HTMLElement;
+    const action = screen.getByRole('button', { name: 'Создать проект заявки' }).closest('.create-draft-cta') as HTMLElement;
+    const sources = screen.getByText('Источники рекомендации').closest('.sources') as HTMLElement;
+    const details = screen.getByText('Технические подробности проверки').closest('details') as HTMLElement;
+
+    expect(explanation.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(action.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(action.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('различает сохранённый результат и загрузку состояния с предупреждением о чате', async () => {
+    const api = new MockApi({ delay: 0 });
+    await selectCheck(api);
+
+    expect(screen.getByRole('button', { name: 'Показать сохранённый результат' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Загрузить результат и заявку' })).toBeInTheDocument();
+    expect(screen.getByText(/История чата будет очищена\. Новый анализ/)).toBeInTheDocument();
+  });
+
+  it('показывает несовместимость F08 без ложного предупреждения о низкой уверенности', async () => {
+    const api = new MockApi({ delay: 0 });
+    const created = await api.createConversation('uaz-452-01');
+    const ready = await api.runDiagnostic(created.conversation_id, 'uaz452-ready', 0);
+    const session: SessionSnapshot = {
+      ...ready,
+      state: 'ANOMALY_UNCONFIRMED',
+      can_create_draft: false,
+      decision_reasons: ['ml_engine_incompatible', 'ticket_forbidden'],
+      diagnostic: {
+        ...ready.diagnostic!,
+        anomaly_type: 'F08',
+        anomaly_title: 'Дизельная топливоподача',
+        confidence: 0.97,
+        signal_quality: 'good',
+      },
+    };
+    render(<DiagnosticPanel session={session} />);
+
+    expect(screen.getByText('Результат анализа несовместим с карточкой машины.')).toBeInTheDocument();
+    expect(screen.queryByText('Низкая уверенность в отклонении.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/менее шумных условиях/)).not.toBeInTheDocument();
+  });
+});
+
+describe('F08: результат осмотра установочных меток', () => {
+  it('при несовпадении открывает проект по п. 5.12.1 без автоматического submit и ввода угла', async () => {
+    const api = new MockApi({ delay: 0 });
+    const user = await selectYamzCheck(api);
+    const panel = (await screen.findByRole('heading', { name: 'Проверка установочных меток' })).closest('.inspection-panel') as HTMLElement;
+
+    await user.click(within(panel).getByRole('button', { name: 'Метки не совпадают' }));
+    await within(panel).findByText('Осмотр подтвердил нарушение установки угла.');
+    expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/измеренн.*угол|угол.*градус/i)).not.toBeInTheDocument();
+    expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: 'Создать проект заявки' }));
+    const draft = (await screen.findByRole('heading', { name: 'Заявка на обслуживание' })).closest('.draft-card') as HTMLElement;
+    expect(within(draft).getByText(/Проверить угол опережения впрыска.*п\. 5\.12\.1 РК/)).toBeInTheDocument();
+    expect(within(draft).getAllByText('Страница 255 PDF')).toHaveLength(2);
+    expect(within(draft).getByText(/5\.12\.1 Установка топливного насоса/)).toBeInTheDocument();
+    expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(0);
+  });
+
+  it('при совпадении не создаёт angle-draft и не переносит осмотр на новую проверку', async () => {
+    const api = new MockApi({ delay: 0 });
+    const user = await selectYamzCheck(api);
+    const panel = (await screen.findByRole('heading', { name: 'Проверка установочных меток' })).closest('.inspection-panel') as HTMLElement;
+
+    await user.click(within(panel).getByRole('button', { name: 'Метки совпали' }));
+    await within(panel).findByText('Гипотеза раннего впрыска не подтверждена.');
+    expect(within(panel).getByText(/Двигатель не объявляется исправным/)).toBeInTheDocument();
+    expect(screen.queryByText('Акустическая картина в норме')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Создать проект заявки' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Проверить и подтвердить' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
+    await expect(api.createDraft('conversation-1', 1)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(0);
+
+    await user.selectOptions(screen.getByLabelText('Акустическая проверка'), 'S-0006');
+    expect(screen.queryByRole('heading', { name: 'Проверка установочных меток' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Получить диагностику' }));
+    await screen.findByText('Акустическая картина в норме');
+    expect(screen.queryByRole('heading', { name: 'Проверка установочных меток' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Гипотеза раннего впрыска не подтверждена.')).not.toBeInTheDocument();
+    expect(api.calls.filter((call) => call.path.endsWith('/submit'))).toHaveLength(0);
   });
 });

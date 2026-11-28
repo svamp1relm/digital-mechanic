@@ -46,7 +46,9 @@ MODEL_FIELDS = {
         "warnings",
         "can_create_draft",
         "active_draft",
+        "submit_outcome_unknown",
         "ticket_number",
+        "inspection_result",
     },
     "MessageResponse": {"message_id", "answer", "sources", "session"},
     "DraftResponse": {"draft", "session"},
@@ -58,6 +60,7 @@ REQUEST_SCHEMAS = {
     "DiagnosticRequest": {"session_id", "expected_revision"},
     "MessageRequest": {"text", "expected_revision"},
     "CreateDraftRequest": {"expected_revision"},
+    "InspectionResultRequest": {"result", "expected_revision"},
     "UpdateUrgencyRequest": {"urgency", "expected_revision"},
     "SubmitRequest": {"revision", "confirmed"},
 }
@@ -71,6 +74,7 @@ def test_openapi_exposes_all_g1_operations(harness):
         "/api/conversations/{conversation_id}": {"get"},
         "/api/conversations/{conversation_id}/diagnostics": {"post"},
         "/api/conversations/{conversation_id}/messages": {"post"},
+        "/api/conversations/{conversation_id}/inspection-result": {"post"},
         "/api/conversations/{conversation_id}/ticket-drafts": {"post"},
         "/api/conversations/{conversation_id}/ticket-drafts/{draft_id}/urgency": {
             "post"

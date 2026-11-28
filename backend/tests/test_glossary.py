@@ -48,7 +48,10 @@ def test_no_candidates_shows_completed_checks_without_empty_retry():
 
 def test_glossary_classification_does_not_capture_manual_questions():
     assert is_glossary_question("Что такое OCR?")
-    assert is_glossary_question("Что значит EGR?")
+    assert is_glossary_question("Расшифруй API")
+    assert not is_glossary_question("Что значит EGR?")
+    assert not is_glossary_question("Что такое тепловой зазор клапана?")
+    assert not is_glossary_question("Что означает низкое давление масла?")
     assert not is_glossary_question("Что такое OCR и как проверить его?")
     assert not is_glossary_question("Как проверить систему EGR по руководству?")
     assert not is_glossary_question("Почему шумит коробка передач?")

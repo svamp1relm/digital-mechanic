@@ -545,7 +545,10 @@ async def test_http_agent_f02_retry_requires_conservative_uncertain_result(
     assert "works=[], parts=[], evidence=[]" in task
     assert ("400–700 кПа" in task) is has_pressure_conflict
     assert ("400–730 кПа" in task) is has_pressure_conflict
-    if not has_pressure_conflict:
+    if has_pressure_conflict:
+        assert "400-730 (4-7,3)" in task
+        assert "numeric_requirements(quote)" in task
+    else:
         assert "Не добавляй технические числа" in task
 
 
@@ -580,7 +583,7 @@ async def test_http_agent_does_not_contaminate_f05_with_oil_pressure_rule():
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("anomaly_type", "expected_text"),
-    [("F04", "причина свиста"), ("F12", "поцилиндровой")],
+    [("F04", "причина свиста"), ("F08", "общей переборк"), ("F12", "поцилиндровой")],
 )
 @pytest.mark.parametrize("retry", [False, True])
 async def test_http_agent_preserves_node_procedure_guidance_on_retry(
@@ -621,11 +624,15 @@ async def test_http_agent_preserves_node_procedure_guidance_on_retry(
     [
         (
             "Какое давление масла нормально?",
-            ("400–700", "400–730", "минимум 400", "SourceRef"),
+            ("400–700", "400–730", "нижняя граница", "SourceRef"),
         ),
         (
             "Как затягивать болты коренных подшипников?",
             ("421–461", "430–470", "не менее трёх", "обоснование команды", "консервативный вариант", "normalize_quote(source.quote)"),
+        ),
+        (
+            "Как проверить зазор клапанов?",
+            ("0,20–0,40", "0,20–0,35", "1-4-2-5-3-6", "холодном"),
         ),
     ],
 )
@@ -673,13 +680,13 @@ async def test_http_agent_chat_preserves_required_conflicts_or_safe_refusal_on_r
 
     task = json.loads(seen["payload"]["messages"][1]["content"])["task"]
     if retry and ("корен" in question or "давлен" in question):
-        assert "Не повторяй нормативный ответ" in task
-        assert "outcome=insufficient_evidence, verdict=uncertain" in task
+        assert "Предыдущий ответ отклонён" in task
+        assert "Исправь" in task
         assert "sources=[]" in task
-        assert "Не используй технические числа" in task
-    else:
-        for text in required:
-            assert text in task
+    for text in required:
+        assert text in task
+    if retry and "клапан" in question:
+        assert "Не перечисляй числа" not in task
     assert "специалист" not in task
 
     if "корен" in question and not retry:

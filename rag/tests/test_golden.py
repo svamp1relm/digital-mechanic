@@ -1,6 +1,7 @@
 from collections import Counter
 
-from rag.golden import load_golden_set
+from agent.models import AgentResult
+from rag.golden import load_agent_results, load_golden_set
 
 
 def test_first_golden_set_covers_every_engine_and_required_case_types():
@@ -113,3 +114,20 @@ def test_main_bearing_conflict_separates_torques_and_tightening_steps():
     assert any("430-470" in quote for quote in quotes)
     assert any("42 до 46" in quote for quote in quotes)
     assert case["manual_semantic_support"] is True
+
+
+def test_agent_results_loader_validates_factual_results(tmp_path):
+    result = AgentResult(
+        outcome="insufficient_evidence",
+        verdict="not_found",
+        answer="Ответ не найден в доступном индексе.",
+    )
+    path = tmp_path / "agent_results.json"
+    path.write_text(
+        f'{{"y236-cold-vs-15min": {result.model_dump_json()}}}',
+        encoding="utf-8",
+    )
+
+    loaded = load_agent_results(path)
+
+    assert loaded == {"y236-cold-vs-15min": result}

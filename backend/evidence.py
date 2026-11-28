@@ -1,9 +1,15 @@
 import re
 from difflib import SequenceMatcher
 
-from agent.models import AgentResult, RetrievalResponse, SourceRef
+from agent.models import (
+    GLOSSARY_SEARCH_CONFIG_ID,
+    AgentResult,
+    RetrievalResponse,
+    SourceRef,
+)
 from backend.errors import AppError
 from backend.numeric import (
+    NUMERIC_REQUIREMENT,
     NUMERIC_UNIT,
     normalize_numeric_subject,
     normalize_quote,
@@ -22,6 +28,254 @@ DOCUMENT_PAGE_COUNTS = {
 
 PROTECTED_NEGATIONS = {"не", "ни", "нет", "нельзя", "запрещено", "запрещается"}
 PRESSURE_UNITS = {"МПа", "кПа", "Па", "бар", "кгс/см²"}
+ANOMALY_NODE_MARKERS = {
+    "F01": ("клапан", "коромыс", "теплов", "зазор"),
+    "F02": ("давлен", "масл", "смаз", "манометр"),
+    "F03": ("охлажд", "перегрев", "проклад", "антифриз", "тосол"),
+    "F04": ("ремен", "ремн", "шкив", "ролик"),
+    "F05": ("генератор", "подшипник", "кронштейн"),
+    "F06": ("сцеплен", "выжимн", "нажимн", "педал"),
+    "F07": ("коробк", "кпп", "первичн", "маховик"),
+    "F08": ("топлив", "форсун", "тнвд", "впрыск"),
+    "F09": ("турб", "наддув", "картридж"),
+    "F10": ("компрессор", "пневмо", "гидроусил"),
+    "F11": ("рециркуляц", "egr", "отработавш"),
+    "F12": ("зажиган", "свеч", "катуш", "бегун", "распределител", "искр", "провод", "крышк", "электрод", "напряжен"),
+    "F13": ("бензин", "топлив", "форсун"),
+    "F14": ("цепь грм", "цепн", "грм", "натяжител", "успокоител", "фаз"),
+}
+ANOMALY_FOREIGN_MARKERS = {
+    "F01": ("коренн", "давлен", "топливн", "форсун", "свеч", "зажиган", "ремн", "ремен", "сцеплен", "коробк", "турб", "рециркуляц", "компрессор"),
+    "F02": ("клапан", "топливн", "форсун", "свеч", "зажиган", "ремн", "ремен", "сцеплен", "коробк", "турб", "рециркуляц", "коренн"),
+    "F03": ("ремн", "ремен", "сцеплен", "коробк", "зажиган", "свеч", "топливн"),
+    "F04": ("топливн", "давлен", "клапан", "коренн", "свеч", "зажиган", "цепь грм", "цепн", "грм", "сцеплен", "коробк", "турб", "рециркуляц", "компрессор"),
+    "F05": ("давлен", "клапан", "сцеплен", "коробк", "топливн", "свеч", "зажиган", "цепь грм", "цепн", "грм", "турб", "рециркуляц"),
+    "F06": ("давлен", "клапан", "ремн", "ремен", "топливн", "свеч", "зажиган", "цепь грм", "цепн", "грм", "турб", "рециркуляц", "генератор", "коробк"),
+    "F07": ("давлен", "клапан", "ремн", "ремен", "топливн", "свеч", "зажиган", "цепь грм", "цепн", "грм", "турб", "рециркуляц", "генератор", "сцеплен"),
+    "F08": ("бензин", "свеч", "зажиган", "катуш", "давлен", "клапан", "ремн", "ремен", "сцеплен", "коробк"),
+    "F09": ("клапан", "ремн", "ремен", "свеч", "зажиган", "сцеплен", "коробк", "рециркуляц"),
+    "F10": ("турб", "клапан", "свеч", "зажиган", "сцеплен", "коробк", "рециркуляц"),
+    "F11": ("давлен", "ремн", "ремен", "свеч", "зажиган", "сцеплен", "коробк", "топливн"),
+    "F12": ("дизельн", "топливн", "форсун", "давлен", "ремн", "ремен", "сцеплен", "коробк", "коренн"),
+    "F13": ("дизел", "тнвд", "свеч", "зажиган", "давлен", "клапан", "ремн", "ремен", "сцеплен", "коробк"),
+    "F14": ("ремн", "ремен", "шкив", "давлен", "топливн", "свеч", "зажиган", "сцеплен", "коробк", "коренн"),
+}
+CONCLUSION_UNCERTAINTY_MARKERS = (
+    "возмож", "вероят", "гипотез", "требу", "подозр", "может", "могут",
+    "не подтверж", "предполаг",
+)
+REFUSAL_MARKERS = (
+    "не найд", "не удалось", "нет данных", "недостаточ", "не подтверж",
+    "не получил", "не относится", "другому узлу", "доступном индексе",
+    "руководство не содержит", "в руководстве нет такого",
+    "в документе нет такого", "в pdf нет такого",
+)
+
+
+def _contains_any(
+    text: str,
+    markers: tuple[str, ...],
+    foreign_anomaly_type: str | None = None,
+) -> bool:
+    normalized = text.casefold().replace("ё", "е")
+    if (
+        foreign_anomaly_type == "F08"
+        and any(marker in normalized for marker in ("топлив", "тнвд", "впрыск", "форсун"))
+        and not any(marker in normalized for marker in ("масл", "смаз", "манометр"))
+    ):
+        normalized = re.sub(r"\bвысокого\s+давления\b", " ", normalized)
+    return any(marker in normalized for marker in markers)
+
+
+def _has_unsafe_valve_work_choice(*texts: str) -> bool:
+    for text in texts:
+        for clause in re.split(r"(?<=[.!?])\s+|[;\n]+", text.casefold()):
+            if "менее чем" not in clause or not re.search(
+                r"работ\w*|регулиров\w*", clause
+            ):
+                continue
+            if not re.search(
+                r"выбран|рекоменд|выполня|провод|выполнить|следует|допуска|разреша|нужно|необходимо",
+                clause,
+            ) or re.search(
+                r"не (?:используем|предлага|выбира|допуска)|без (?:альтернатив|вариант)",
+                clause,
+            ):
+                continue
+            source_description = any(
+                marker in clause
+                for marker in ("указан", "формулиров", "цитат", "конфликт", "в рэ", "в рк")
+            )
+            selected_by_mechanic = re.search(
+                r"выбран|рекомендация (?:механика|команды)|следует|нужно|необходимо",
+                clause,
+            )
+            if source_description and not selected_by_mechanic:
+                continue
+            return True
+    return False
+
+
+def _valve_conflict_explanation_reasons(
+    answer: str,
+    *selected_texts: str,
+) -> tuple[str, ...]:
+    normalized = normalize_numeric_subject(answer).casefold()
+    reasons = []
+    if "менее чем" not in normalized:
+        reasons.append("missing_less_than_15min")
+    if "не ранее" not in normalized:
+        reasons.append("missing_not_earlier_15min")
+    if "0,20-0,40" not in normalized or "0,20-0,35" not in normalized:
+        reasons.append("missing_gap_range")
+    if not any(
+        marker in normalized for marker in ("проворач", "прокрут", "после провер")
+    ):
+        reasons.append("missing_rotation_context")
+    if "холодном" not in normalized:
+        reasons.append("missing_cold_engine")
+    if "производител" not in normalized:
+        reasons.append("missing_manufacturer")
+    if _has_unsafe_valve_work_choice(answer, *selected_texts):
+        reasons.append("unsafe_selected_warm_work")
+    return tuple(reasons)
+
+
+TECHNICAL_ACTION_WITHOUT_SOURCE = re.compile(
+    r"\b(?:проверь\w*|проверить|проверяй\w*|замени\w*|заменить|заменяй\w*|"
+    r"отрегулируй\w*|отрегулировать|регулируй\w*|регулировать|выполни\w*|"
+    r"выполнить|выполняй\w*|ослабь\w*|ослабить|затяни\w*|затянуть|сними\w*|"
+    r"снять|снимай\w*|установи\w*|установить|измерь\w*|измерить|очисти\w*|"
+    r"очистить|разбери\w*|разобрать|собери\w*|собрать|отверни\w*|отвернуть|"
+    r"нажми\w*|нажать|останови\w*|остановить|не\s+нагружай\w*|"
+    r"не\s+эксплуатируй\w*)\b",
+    flags=re.IGNORECASE,
+)
+
+
+TECHNICAL_NOUN_WITHOUT_SOURCE = re.compile(
+    r"\b(?:провер\w+|замен\w+|регулиров\w+|затяж\w+|осмотр\w*|измер\w+|"
+    r"контрол\w*|ремонт\w*|разбор\w+|сбор\w+|очист\w*|установ\w+|сняти\w*|"
+    r"демонтаж\w*|монтаж\w*|дефектов\w*)\b",
+    flags=re.IGNORECASE,
+)
+REFUSAL_ADVICE = re.compile(
+    r"\b(?:рекоменд\w*|требу\w*|нужн\w*|необход\w*|следует|обязат\w*|"
+    r"поэтому|но)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_source_free_refusal(answer: str) -> bool:
+    sentences = tuple(
+        sentence.strip()
+        for sentence in re.split(r"(?<=[.!?])\s+", answer.strip())
+        if sentence.strip()
+    )
+    if not sentences:
+        return False
+    for sentence in sentences:
+        normalized = normalize_quote(sentence).casefold()
+        if re.fullmatch(
+            r"(?:рекомендована|рекомендуется)\s+дефектовка[.!?]?",
+            normalized,
+        ):
+            continue
+        refusal_positions = tuple(
+            normalized.find(marker)
+            for marker in REFUSAL_MARKERS
+            if marker in normalized
+        )
+        if not refusal_positions:
+            return False
+        if REFUSAL_ADVICE.search(normalized) or TECHNICAL_ACTION_WITHOUT_SOURCE.search(
+            normalized
+        ):
+            return False
+        nominal_actions = tuple(TECHNICAL_NOUN_WITHOUT_SOURCE.finditer(normalized))
+        if nominal_actions:
+            first_refusal = min(refusal_positions)
+            if ":" in normalized or ";" in normalized or (
+                first_refusal > 0
+                and any(
+                    match.start() > first_refusal for match in nominal_actions
+                )
+            ):
+                return False
+    return True
+
+
+def _local_quote_context(hit_text: str, quote: str) -> str:
+    normalized_hit = normalize_quote(hit_text)
+    normalized_quote = normalize_quote(quote)
+    quote_start = normalized_hit.find(normalized_quote)
+    if quote_start < 0:
+        return normalized_quote
+    spans = []
+    start = 0
+    for boundary in re.finditer(r"[.!?](?:\s+|$)", normalized_hit):
+        end = boundary.end()
+        spans.append((start, end))
+        start = end
+    if start < len(normalized_hit):
+        spans.append((start, len(normalized_hit)))
+    quote_index = next(
+        (
+            index
+            for index, (span_start, span_end) in enumerate(spans)
+            if span_start <= quote_start < span_end
+        ),
+        len(spans) - 1,
+    )
+    context_start = spans[max(0, quote_index - 1)][0]
+    context_end = spans[quote_index][1]
+    context_start = max(context_start, quote_start - 300)
+    context_end = min(context_end, quote_start + len(normalized_quote) + 100)
+    return normalized_hit[context_start:context_end]
+
+
+GENERIC_WORK_ACTIONS = (
+    "ослаб", "затян", "отверн", "заверн", "придерж", "удерж", "встав",
+    "поверн", "проверн", "вращ", "сня", "установ",
+)
+GENERIC_WORK_OBJECTS = (
+    "болт", "гайк", "креплен", "кронштейн", "контргай", "шпильк", "шайб",
+    "ворот", "щуп", "крышк", "стопор", "шплинт", "винт", "отверт", "ключ",
+    "рычаг", "головк", "насадк", "приспособ", "натяжн", "коленч", "вал",
+    "часов", "стрелк",
+)
+GENERIC_WORK_STOP_WORDS = {
+    "и", "на", "по", "с", "со", "при", "помощи", "не", "до", "после",
+    "необходимости", "его", "её", "их", "в", "во", "из", "от", "к", "для",
+}
+
+
+def _is_unambiguous_generic_work(text: str) -> bool:
+    tokens = re.findall(r"[а-яё]+", text.casefold())
+    if not tokens or not tokens[0].startswith(GENERIC_WORK_ACTIONS):
+        return False
+    return all(
+        token in GENERIC_WORK_STOP_WORDS
+        or token.startswith(GENERIC_WORK_OBJECTS)
+        for token in tokens[1:]
+    )
+
+
+def _f04_refusal_selects_unlocalized_drive(answer: str) -> bool:
+    normalized = answer.casefold().replace("ё", "е")
+    if not any(
+        marker in normalized
+        for marker in ("не локализ", "не установлен", "не определ", "не удалось локализ")
+    ):
+        return False
+    for sentence in re.split(r"(?<=[.!?])\s+", normalized):
+        if (
+            any(node in sentence for node in ("генератор", "водян", "компрессор"))
+            and any(action in sentence for action in ("провер", "регулир", "замен", "натяж"))
+            and not re.search(r"нельзя|не\s+(?:выбира|перенос|использу)|запрещ", sentence)
+        ):
+            return True
+    return False
 
 
 class InsufficientApplicability(Exception):
@@ -128,6 +382,20 @@ def expand_numeric_context(hit_text: str, quote: str, required: set[str]) -> str
         candidate_numeric = numeric_requirements(candidate)
         if any(numeric_subject_covered(value, candidate_numeric) for value in missing):
             return candidate
+    numeric_candidates = []
+    for numeric_match in NUMERIC_REQUIREMENT.finditer(normalized_hit):
+        candidate_start = min(quote_start, numeric_match.start())
+        candidate_end = max(quote_end, numeric_match.end())
+        candidate = normalized_hit[candidate_start:candidate_end]
+        if len(candidate) > 240:
+            continue
+        candidate_numeric = numeric_requirements(candidate)
+        if any(
+            numeric_subject_covered(value, candidate_numeric) for value in missing
+        ):
+            numeric_candidates.append(candidate)
+    if numeric_candidates:
+        return min(numeric_candidates, key=len)
     return normalized_quote
 
 
@@ -178,7 +446,30 @@ class EvidenceValidator:
                     "LLM_BAD_RESPONSE",
                     "Источник не принадлежит разрешённым кандидатам.",
                 )
+            order_match = None
+            if (
+                engine_model == "ЯМЗ-236М2"
+                and "1-4-2-5-3-6" in normalize_numeric_subject(result.answer)
+            ):
+                order_match = re.search(
+                    r"1\s*[-–—−]\s*4\s*[-–—−]\s*2\s*[-–—−]\s*5\s*[-–—−]\s*3\s*[-–—−]\s*6",
+                    hit.text,
+                )
+
+            def attach_order(candidates: tuple[SourceRef, ...]) -> tuple[SourceRef, ...]:
+                if order_match is None or any(
+                    "1-4-2-5-3-6" in normalize_numeric_subject(candidate.quote or "")
+                    for candidate in candidates
+                ):
+                    return candidates
+                return (
+                    *candidates,
+                    source.model_copy(update={"quote": order_match.group(0)}),
+                )
+
             if source.quote is None:
+                if order_match is not None:
+                    return attach_order(())
                 if not require_quote:
                     return (source,)
                 raise AppError(
@@ -186,7 +477,7 @@ class EvidenceValidator:
                 )
             quote = repair_quote(hit.text, source.quote)
             if quote is not None:
-                return (source.model_copy(update={"quote": quote}),)
+                return attach_order((source.model_copy(update={"quote": quote}),))
             normalized_hit = normalize_quote(hit.text)
             lines = tuple(
                 dict.fromkeys(
@@ -251,7 +542,22 @@ class EvidenceValidator:
                 return item
             return item.model_copy(update={"subject": next(iter(requirements))})
 
-        evidence = tuple(normalize_numeric_item(item) for item in evidence)
+        aligned = list(evidence)
+        for kind, subjects in (
+            ("conclusion", (result.conclusion,) if result.conclusion else ()),
+            ("procedure", (result.procedure,) if result.procedure else ()),
+            ("work", result.works),
+            ("part", result.parts),
+        ):
+            indexes = [
+                index for index, item in enumerate(aligned) if item.kind == kind
+            ]
+            if len(subjects) == 1 and len(indexes) == 1:
+                index = indexes[0]
+                aligned[index] = aligned[index].model_copy(
+                    update={"subject": subjects[0]}
+                )
+        evidence = tuple(normalize_numeric_item(item) for item in aligned)
         sources = expand_sources(sources, result.answer)
         evidence = tuple(
             item.model_copy(
@@ -281,6 +587,15 @@ class EvidenceValidator:
         code = "EVIDENCE_INVALID" if saved_draft else "LLM_BAD_RESPONSE"
         status = 422 if saved_draft else 502
         answer_numeric = numeric_requirements(result.answer)
+        if (
+            re.search(r"следует остановить|не нагружать", result.answer.casefold())
+            and "рекоменд" not in result.answer.casefold()
+        ):
+            raise AppError(
+                status,
+                code,
+                "Ограничение эксплуатации без прямой нормы должно быть названо рекомендацией.",
+            )
         self._validate_sources(
             result.sources,
             retrieval,
@@ -304,6 +619,15 @@ class EvidenceValidator:
         if result.verdict != "applicable":
             if saved_draft:
                 raise AppError(status, code, "Применимость сохранённого проекта не подтверждена.")
+            if anomaly_type == "F04" and _f04_refusal_selects_unlocalized_drive(
+                result.answer
+            ):
+                raise AppError(
+                    status,
+                    code,
+                    "При нелокализованном свисте сначала локализуйте привод, не выбирая агрегат.",
+                    details={"reason": "f04_unlocalized_drive_selected"},
+                )
             self._validate_numeric_quotes(
                 answer_numeric, result.sources, status, code
             )
@@ -341,6 +665,12 @@ class EvidenceValidator:
                 status, code, "Применимость не имеет полного структурированного обоснования."
             )
         if not assessment.direct_procedure:
+            answer_sources = result.sources + tuple(
+                source for item in result.evidence for source in item.sources
+            )
+            self._validate_numeric_quotes(
+                answer_numeric, answer_sources, status, code
+            )
             if saved_draft:
                 raise AppError(
                     status, code, "Прямая процедура для сохранённого проекта не подтверждена."
@@ -427,6 +757,165 @@ class EvidenceValidator:
                 "Не каждое число и единица измерения подтверждены источниками.",
                 details={"missing_numeric": sorted(missing_numeric)},
             )
+        if anomaly_type in ANOMALY_NODE_MARKERS:
+            markers = ANOMALY_NODE_MARKERS[anomaly_type]
+            foreign_markers = ANOMALY_FOREIGN_MARKERS[anomaly_type]
+            hits = {hit.chunk_id: hit for hit in retrieval.hits}
+            procedure_items = tuple(
+                item for item in result.evidence if item.kind == "procedure"
+            )
+            procedure_sources = tuple(
+                source for item in procedure_items for source in item.sources
+            )
+            procedure_locations = {
+                (source.document, source.page) for source in procedure_sources
+            }
+
+            def linked_to_procedure(source) -> bool:
+                return (
+                    source.chunk_id in {item.chunk_id for item in procedure_sources}
+                    or any(
+                        source.document == document
+                        and abs(source.page - page) <= 1
+                        for document, page in procedure_locations
+                    )
+                )
+
+            def item_matches_anomaly(item) -> bool:
+                if _contains_any(item.subject, foreign_markers, anomaly_type):
+                    return False
+                quotes = tuple(source.quote or "" for source in item.sources)
+                if any(_contains_any(quote, foreign_markers, anomaly_type) for quote in quotes):
+                    return False
+                if _contains_any(item.subject, markers) or any(
+                    _contains_any(quote, markers) for quote in quotes
+                ):
+                    return True
+                if item.kind != "work" or not _is_unambiguous_generic_work(
+                    item.subject
+                ):
+                    return False
+                local_contexts = tuple(
+                    _local_quote_context(
+                        hits[source.chunk_id].text,
+                        source.quote or "",
+                    )
+                    for source in item.sources
+                )
+                return (
+                    bool(item.sources)
+                    and all(linked_to_procedure(source) for source in item.sources)
+                    and any(
+                        _contains_any(context, markers)
+                        for context in local_contexts
+                    )
+                    and not any(
+                        _contains_any(context, foreign_markers, anomaly_type)
+                        for context in local_contexts
+                    )
+                )
+
+            content_items = tuple(
+                item
+                for item in result.evidence
+                if item.kind in {"conclusion", "procedure", "work", "part"}
+            )
+            content_matches = all(
+                item_matches_anomaly(item) for item in content_items
+            )
+            valid_content_chunks = {
+                source.chunk_id
+                for item in content_items
+                if item_matches_anomaly(item)
+                for source in item.sources
+            }
+
+            def numeric_matches_anomaly(item) -> bool:
+                local_contexts = tuple(
+                    _local_quote_context(
+                        hits[source.chunk_id].text,
+                        source.quote or "",
+                    )
+                    for source in item.sources
+                )
+                linked_to_content = any(
+                    source.chunk_id in valid_content_chunks
+                    for source in item.sources
+                )
+                independently_relevant = any(
+                    _contains_any(source.quote or "", markers)
+                    or _contains_any(context, markers)
+                    for source, context in zip(item.sources, local_contexts)
+                )
+                has_foreign_context = any(
+                    _contains_any(source.quote or "", foreign_markers, anomaly_type)
+                    or _contains_any(context, foreign_markers, anomaly_type)
+                    for source, context in zip(item.sources, local_contexts)
+                )
+                return (
+                    (linked_to_content or independently_relevant)
+                    and not has_foreign_context
+                )
+
+            numeric_items_for_node = tuple(
+                item for item in result.evidence if item.kind == "numeric"
+            )
+            numeric_matches = all(
+                numeric_matches_anomaly(item) for item in numeric_items_for_node
+            )
+            action_matches = (
+                not _contains_any(assessment.action, foreign_markers, anomaly_type)
+                and (
+                    _contains_any(assessment.action, markers)
+                    or assessment.action == result.procedure
+                )
+            )
+            consistent = (
+                _contains_any(assessment.node, markers)
+                and not _contains_any(assessment.node, foreign_markers, anomaly_type)
+                and action_matches
+                and content_matches
+                and numeric_matches
+            )
+            conclusion_is_cautious = _contains_any(
+                result.conclusion or "", CONCLUSION_UNCERTAINTY_MARKERS
+            )
+            if not consistent or not conclusion_is_cautious:
+                if saved_draft:
+                    raise AppError(
+                        status,
+                        code,
+                        "Узел, работы или заключение проекта не соответствуют диагностике.",
+                        details={"anomaly_type": anomaly_type},
+                    )
+                raise InsufficientApplicability(
+                    "anomaly_content_mismatch"
+                    if not consistent
+                    else "conclusion_requires_engineering_caution"
+                )
+        if anomaly_type == "F12":
+            for item in result.evidence:
+                if item.kind != "part":
+                    continue
+                words = re.findall(r"[а-яё]+", item.subject.casefold())
+                part_roots = tuple(word[:4] for word in words if len(word) >= 4)
+                replacement_needed = any(
+                    all(root in (source.quote or "").casefold() for root in part_roots)
+                    and "замен" in (source.quote or "").casefold()
+                    and any(
+                        marker in (source.quote or "").casefold()
+                        for marker in ("поврежд", "трещ", "скол", "износ", "неисправ")
+                    )
+                    for source in item.sources
+                )
+                if not replacement_needed:
+                    if saved_draft:
+                        raise AppError(
+                            status,
+                            code,
+                            "Необходимость запчасти для системы зажигания не подтверждена.",
+                        )
+                    raise InsufficientApplicability("ignition_part_need_not_confirmed")
         if anomaly_type == "F05":
             check_actions = ("провер", "осмотр", "измер", "прослуш", "люфт", "вращ")
             generator_nodes = ("генератор", "подшипник", "привод", "кронштейн")
@@ -452,24 +941,25 @@ class EvidenceValidator:
                         "Для генератора нужна подтверждённая проверка, а не только замена детали.",
                     )
                 raise InsufficientApplicability("generator_inspection_missing")
-        if anomaly_type == "F01":
-            answer = normalize_numeric_subject(result.answer).casefold()
-            conflict_complete = (
-                "менее чем" in answer
-                and "не ранее" in answer
-                and "0,20-0,40" in answer
-                and "0,20-0,35" in answer
-                and "холодном" in answer
-                and "производител" in answer
+        if anomaly_type == "F01" and engine_model == "ЯМЗ-236М2":
+            selected_texts = (
+                result.procedure or "",
+                *result.works,
+                assessment.action,
             )
-            if not conflict_complete:
+            conflict_reasons = _valve_conflict_explanation_reasons(
+                result.answer,
+                *selected_texts,
+            )
+            if conflict_reasons:
                 if saved_draft:
                     raise AppError(
                         status,
                         code,
                         "Для F01 нужны обе формулировки, конфликт и консервативная рекомендация.",
+                        details={"missing_claims": list(conflict_reasons)},
                     )
-                raise InsufficientApplicability("valve_conflict_explanation_incomplete")
+                raise InsufficientApplicability(",".join(conflict_reasons))
             quotes = tuple(
                 (source.chunk_id, normalize_numeric_subject(source.quote or "").casefold())
                 for item in result.evidence
@@ -500,7 +990,7 @@ class EvidenceValidator:
                         code,
                         "Для F01 нужны отдельные SourceRef для каждой формулировки и диапазона.",
                     )
-                raise InsufficientApplicability("valve_conflict_sources_incomplete")
+                raise InsufficientApplicability("missing_independent_conflict_source")
         if anomaly_type == "F02":
             manometer_confirmed = any(
                 "манометр" in item.subject.casefold()
@@ -537,38 +1027,162 @@ class EvidenceValidator:
     ) -> None:
         if not result.answer.strip():
             raise AppError(502, "LLM_BAD_RESPONSE", "Агент вернул пустой ответ.")
+        normalized_question = (question or "").casefold().replace("ё", "е")
+        retrieval_text = normalize_numeric_subject(
+            " ".join(hit.text for hit in retrieval.hits)
+        )
+        is_yamz236 = engine_model == "ЯМЗ-236М2"
+        is_valve_question = (
+            is_yamz236
+            and "зазор" in normalized_question
+            and "клапан" in normalized_question
+        )
+        if result.verdict == "applicable":
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "Чат использует general_only/not_found/uncertain, а не диагностический applicable.",
+            )
+        if (
+            retrieval.search_config_id != GLOSSARY_SEARCH_CONFIG_ID
+            and not result.sources
+            and not _is_source_free_refusal(result.answer)
+        ):
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "Содержательный ответ без источника должен быть явным отказом.",
+            )
+        if result.verdict in {"not_found", "uncertain"} and any(
+            phrase in result.answer.casefold()
+            for phrase in (
+                "руководство не содержит",
+                "в руководстве нет такого",
+                "в документе нет такого",
+                "в pdf нет такого",
+            )
+        ):
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "Отказ должен относиться к доступном индексе, а не ко всему PDF.",
+            )
         required_numeric = numeric_requirements(result.answer)
         self._validate_sources(
             result.sources,
             retrieval,
             engine_model,
-            bool(required_numeric),
+            bool(required_numeric) or is_valve_question,
             502,
             "LLM_BAD_RESPONSE",
         )
         self._validate_numeric_quotes(
             required_numeric, result.sources, 502, "LLM_BAD_RESPONSE"
         )
-        if result.verdict == "uncertain" and not required_numeric and not result.sources:
-            return
-        self._validate_valve_chat_claims(result.answer, result.sources)
-        normalized_question = (question or "").casefold().replace("ё", "е")
-        retrieval_text = normalize_numeric_subject(
-            " ".join(hit.text for hit in retrieval.hits)
+        if is_yamz236 and _has_unsafe_valve_work_choice(result.answer):
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "Выбранная регулировка клапанов допускается только на холодном двигателе.",
+                details={"missing_claims": ["cold_engine_only"]},
+            )
+        complete_valve_evidence = is_valve_question and all(
+            claim in retrieval_text
+            for claim in (
+                "менее чем",
+                "не ранее",
+                "0,20-0,40",
+                "0,20-0,35",
+                "1-4-2-5-3-6",
+            )
+        )
+        specific_quote_gap = (
+            ("цитат" in result.answer.casefold() or "quote" in result.answer.casefold())
+            and any(
+                claim in result.answer.casefold()
+                for claim in ("поряд", "диапазон", "15 мин")
+            )
         )
         if (
-            "давлен" in normalized_question
-            and "масл" in normalized_question
-            and "400-700" in retrieval_text
-            and "400-730" in retrieval_text
+            complete_valve_evidence
+            and result.verdict == "uncertain"
+            and not result.sources
+            and not specific_quote_gap
         ):
-            self._validate_pressure_conflict_claims(result.answer, result.sources)
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "Обязательные доказательства доступны; нужен полный ответ или конкретный пробел цитаты.",
+                details={"missing_claims": ["complete_valve_answer_or_specific_gap"]},
+            )
+        if result.verdict == "uncertain" and not required_numeric and not result.sources:
+            return
+        if is_yamz236:
+            self._validate_valve_chat_claims(
+                result.answer,
+                result.sources,
+                require_complete=is_valve_question,
+                retrieval_text=retrieval_text,
+            )
+        if is_yamz236 and "давлен" in normalized_question and "масл" in normalized_question:
+            idle_question = "холост" in normalized_question
+            self._validate_pressure_mode_claims(
+                result.answer,
+                result.sources,
+                retrieval_text=retrieval_text,
+                idle_question=idle_question,
+            )
+            if (
+                not idle_question
+                and "400-700" in retrieval_text
+                and "400-730" in retrieval_text
+            ):
+                self._validate_pressure_conflict_claims(result.answer, result.sources)
         if (
-            "корен" in normalized_question
+            is_yamz236
+            and "корен" in normalized_question
             and "421-461" in retrieval_text
             and "430-470" in retrieval_text
         ):
             self._validate_torque_conflict_claims(result.answer, result.sources)
+
+    @staticmethod
+    def _validate_pressure_mode_claims(
+        answer: str,
+        sources: tuple[SourceRef, ...],
+        *,
+        retrieval_text: str,
+        idle_question: bool,
+    ) -> None:
+        normalized = normalize_numeric_subject(answer).casefold()
+        if re.search(r"общ\w*\s+минимум[^.!?\n]*400\s*кпа", normalized):
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "400 кПа нельзя называть общим минимумом для всех режимов.",
+            )
+        idle_with_400 = any(
+            "холост" in sentence and "400 кпа" in sentence
+            for sentence in re.split(r"(?<=[.!?])\s+", normalized)
+        )
+        if idle_with_400:
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "400 кПа не является минимумом холостого хода.",
+            )
+        if idle_question and "100 кпа" in retrieval_text.casefold():
+            idle_source = any(
+                "100 кпа" in normalize_numeric_subject(source.quote or "").casefold()
+                and "холост" in (source.quote or "").casefold()
+                for source in sources
+            )
+            if "100 кпа" not in normalized or not idle_source:
+                raise AppError(
+                    502,
+                    "LLM_BAD_RESPONSE",
+                    "Для холостого хода нужна подтверждённая норма 100 кПа.",
+                )
 
     @staticmethod
     def _conflict_chunks(
@@ -587,18 +1201,38 @@ class EvidenceValidator:
         cls, answer: str, sources: tuple[SourceRef, ...]
     ) -> None:
         normalized = normalize_numeric_subject(answer).casefold()
-        complete = (
-            "400-700" in normalized
-            and "400-730" in normalized
-            and "устар" not in normalized
-            and cls._conflict_chunks(sources, "400-700", "400-730")
+        quotes = tuple(
+            normalize_numeric_subject(source.quote or "").casefold()
+            for source in sources
         )
-        if not complete:
+        claims = {
+            "range_400_700": "400-700" in normalized,
+            "range_400_730": "400-730" in normalized,
+            "no_obsolete_claim": "устар" not in normalized,
+            "general_table_context": "общ" in normalized and "таблиц" in normalized,
+            "nominal_context": "номинал" in normalized,
+            "warmed_context": "прогрет" in normalized,
+            "range_730_source": any("400-730" in quote for quote in quotes),
+            "nominal_range_source": any(
+                "400-700" in quote and "номинал" in quote for quote in quotes
+            ),
+            "warmed_range_source": any(
+                "400-700" in quote and "прогрет" in quote for quote in quotes
+            ),
+            "independent_pressure_sources": cls._conflict_chunks(
+                sources, "400-700", "400-730"
+            ),
+        }
+        missing = tuple(name for name, present in claims.items() if not present)
+        if missing:
             raise AppError(
                 502,
                 "LLM_BAD_RESPONSE",
                 "Оба диапазона давления должны иметь собственные SourceRef.",
-                details={"missing_claims": ["oil_pressure_conflict_sources"]},
+                details={
+                    "missing_claims": ["oil_pressure_conflict_sources"],
+                    "missing_pressure_claims": list(missing),
+                },
             )
 
     @classmethod
@@ -608,41 +1242,66 @@ class EvidenceValidator:
         normalized = normalize_numeric_subject(answer).casefold()
         has_two = "два" in normalized or "двух" in normalized
         has_three = "три" in normalized or "трёх" in normalized
-        complete = (
-            "421-461" in normalized
-            and "430-470" in normalized
-            and "42-46" in normalized
-            and has_two
-            and has_three
-            and "сбор" in normalized
-            and "команд" in normalized
-            and "консерв" in normalized
-            and cls._conflict_chunks(sources, "421-461", "430-470")
-            and cls._conflict_chunks(sources, "два приема", "три приема")
-            and any(
+        claims = {
+            "torque_421_461": "421-461" in normalized,
+            "torque_430_470": "430-470" in normalized,
+            "kgf_range_42_46": "42-46" in normalized,
+            "two_steps": has_two,
+            "three_steps": has_three,
+            "assembly_context": "сбор" in normalized,
+            "team_rationale": "команд" in normalized,
+            "conservative_option": "консерв" in normalized,
+            "independent_torque_sources": cls._conflict_chunks(
+                sources, "421-461", "430-470"
+            ),
+            "independent_step_sources": cls._conflict_chunks(
+                sources, "два приема", "три приема"
+            ),
+            "kgf_range_source": any(
                 "42-46" in normalize_numeric_subject(source.quote or "").casefold()
                 for source in sources
-            )
-        )
-        if not complete:
+            ),
+        }
+        missing = tuple(name for name, present in claims.items() if not present)
+        if missing:
             raise AppError(
                 502,
                 "LLM_BAD_RESPONSE",
                 "Момент, приёмы затяжки и обоснование команды должны иметь собственные SourceRef.",
-                details={"missing_claims": ["main_bearing_conflict_sources"]},
+                details={
+                    "missing_claims": ["main_bearing_conflict_sources"],
+                    "missing_torque_claims": list(missing),
+                },
             )
 
     @staticmethod
     def _validate_valve_chat_claims(
-        answer: str, sources: tuple[SourceRef, ...]
+        answer: str,
+        sources: tuple[SourceRef, ...],
+        *,
+        require_complete: bool = False,
+        retrieval_text: str = "",
     ) -> None:
         normalized_answer = normalize_numeric_subject(answer).casefold()
+        normalized_retrieval = normalize_numeric_subject(retrieval_text).casefold()
         quotes = tuple(
             (source.chunk_id, normalize_numeric_subject(source.quote or "").casefold())
             for source in sources
         )
-        if "1-4-2-5-3-6" in normalized_answer and not any(
-            "1-4-2-5-3-6" in quote for _, quote in quotes
+        regulation_range_required = (
+            require_complete and "0,25-0,30" in normalized_retrieval
+        )
+        if regulation_range_required and "0,25-0,30" not in normalized_answer:
+            raise AppError(
+                502,
+                "LLM_BAD_RESPONSE",
+                "Норма регулировки 0,25–0,30 мм обязательна при наличии доказательства.",
+                details={"missing_claims": ["regulation_gap_range"]},
+            )
+        order_required = require_complete and "1-4-2-5-3-6" in normalized_retrieval
+        if (order_required or "1-4-2-5-3-6" in normalized_answer) and (
+            "1-4-2-5-3-6" not in normalized_answer
+            or not any("1-4-2-5-3-6" in quote for _, quote in quotes)
         ):
             raise AppError(
                 502,
@@ -659,10 +1318,13 @@ class EvidenceValidator:
                 "Формулировка «не позднее» отсутствует в цитатах.",
                 details={"missing_claims": ["unsupported_third_formulation"]},
             )
-        if (
-            "15 мин" in normalized_answer
-            and "клапан" in normalized_answer
-        ):
+        time_required = (
+            require_complete
+            and "менее чем" in normalized_retrieval
+            and "не ранее" in normalized_retrieval
+            and "15 мин" in normalized_retrieval
+        )
+        if time_required or ("15 мин" in normalized_answer and "клапан" in normalized_answer):
             less = {
                 chunk_id
                 for chunk_id, quote in quotes
@@ -673,8 +1335,12 @@ class EvidenceValidator:
                 for chunk_id, quote in quotes
                 if "не ранее" in quote and "15 мин" in quote
             }
-            if not less or not later or not any(
-                first != second for first in less for second in later
+            if (
+                "менее чем" not in normalized_answer
+                or "не ранее" not in normalized_answer
+                or not less
+                or not later
+                or not any(first != second for first in less for second in later)
             ):
                 raise AppError(
                     502,
@@ -682,7 +1348,12 @@ class EvidenceValidator:
                     "Обе формулировки 15 минут должны иметь собственные SourceRef.",
                     details={"missing_claims": ["conflict_sources"]},
                 )
-        if "0,20" in normalized_answer:
+        ranges_required = (
+            require_complete
+            and "0,20-0,35" in normalized_retrieval
+            and "0,20-0,40" in normalized_retrieval
+        )
+        if ranges_required or "0,20" in normalized_answer:
             narrow = {
                 chunk_id
                 for chunk_id, quote in quotes
@@ -693,17 +1364,22 @@ class EvidenceValidator:
                 for chunk_id, quote in quotes
                 if "0,20-0,40" in quote
             }
+            ranges_have_context = any(
+                marker in normalized_answer
+                for marker in ("проворач", "прокрут", "после провер")
+            )
             if (
                 "0,20-0,35" not in normalized_answer
                 or "0,20-0,40" not in normalized_answer
                 or not narrow
                 or not wide
                 or not any(first != second for first in narrow for second in wide)
+                or (ranges_required and not ranges_have_context)
             ):
                 raise AppError(
                     502,
                     "LLM_BAD_RESPONSE",
-                    "Оба диапазона зазоров должны иметь собственные SourceRef.",
+                    "Оба диапазона зазоров должны иметь условия и собственные SourceRef.",
                     details={"missing_claims": ["gap_conflict_sources"]},
                 )
 
