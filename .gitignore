@@ -19,6 +19,15 @@ source_materials/
 /zadacha-cifrovoy-mehanik.md
 /Расшифровка записей.md
 /вебинар *.txt
+# Внутренние планы, аудиты и рабочие handoff-заметки не публикуются
+/AUDIT_*.md
+/CHIEF_MECHANIC_*.md
+/CORE_COMPLETION_PLAN_*.md
+/DEVELOPER_REAUDIT_TASKS_*.md
+/FINAL_*_PLAN_*.md
+/MASTER_PLAN.md
+/STABILIZATION_PLAN*.md
+/TZ_QA_RAG_AUDIT_*.md
 .env
 .env.*
 !.env.example
